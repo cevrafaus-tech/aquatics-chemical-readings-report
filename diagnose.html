@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connection test</title>
+<style>body{font:15px -apple-system,system-ui,sans-serif;padding:16px;max-width:560px;margin:auto}pre{background:#f2f7f9;padding:10px;border-radius:8px;white-space:pre-wrap;word-break:break-all}button{min-height:48px;padding:0 16px;font-size:16px;margin:6px 0}.ok{color:#0F7A4F}.bad{color:#B3261E}</style></head>
+<body>
+<h2>Connection test</h2>
+<button id="run">Run test</button> <button id="clr">Clear app cache</button>
+<div id="out"></div>
+<script src="config.js"></script>
+<script>
+const out=document.getElementById("out");
+const add=(t,c)=>{const d=document.createElement("pre");d.className=c||"";d.textContent=t;out.appendChild(d)};
+async function hit(label,path,withKey){
+  try{const r=await fetch(CFG.SUPABASE_URL+path,{headers:withKey?{apikey:CFG.SUPABASE_ANON_KEY}:{}});
+    const t=await r.text();add(`${label}\nHTTP ${r.status}\n${t.slice(0,300)}`,r.ok?"ok":"bad");return r}
+  catch(e){add(`${label}\nNETWORK ERROR: ${e.message}`,"bad")}
+}
+const CFG=window.APP_CONFIG||{};
+document.getElementById("run").onclick=async()=>{
+  out.innerHTML="";
+  const k=CFG.SUPABASE_ANON_KEY||"";
+  add(`URL: ${CFG.SUPABASE_URL}\nKey length: ${k.length} chars\nKey starts with: ${k.slice(0,12)}\nKey looks like placeholder: ${/^x+$/i.test(k)||k.length<20}`);
+  await hit("1. Auth service (needs only the URL)","/auth/v1/health",true);
+  await hit("2. Database tables (needs a valid key + schema.sql)","/rest/v1/facilities?select=name&limit=1",true);
+  add("How to read this:\n• 1 = NETWORK ERROR → wrong URL, project paused, VPN/content blocker.\n• 1 = 401/403 → wrong key.\n• 2 = 200 with [] → all good.\n• 2 = 404 → schema.sql was not run.\n• 2 = 401 → key is wrong.");
+};
+document.getElementById("clr").onclick=async()=>{
+  const regs=await navigator.serviceWorker.getRegistrations();for(const r of regs)await r.unregister();
+  for(const k of await caches.keys())await caches.delete(k);
+  try{localStorage.clear()}catch{}
+  add("Cache cleared. Reload the app.","ok");
+};
+</script></body></html>
