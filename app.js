@@ -392,13 +392,15 @@ document.addEventListener("submit",async e=>{
  const f=e.target.dataset.form;if(!f)return;e.preventDefault();
  const a=S.auth;
  if(f==="login"){
+  const em=$("#em").value.trim(),pw=$("#pw").value;
   a.busy=true;a.err="";render();
-  const{error}=await sb.auth.signInWithPassword({email:$("#em").value.trim(),password:$("#pw").value});
+  const{error}=await sb.auth.signInWithPassword({email:em,password:pw});
   a.busy=false;if(error){a.err=netErr(error)||"Invalid email or password.";render()}
  }
  if(f==="register"){
+  const em=$("#em").value.trim(),pw=$("#pw").value,nm=$("#nm").value.trim(),ini=$("#in").value.trim().toUpperCase();
   a.busy=true;a.err="";a.info="";render();
-  const{data,error}=await sb.auth.signUp({email:$("#em").value.trim(),password:$("#pw").value,options:{data:{full_name:$("#nm").value.trim(),initials:$("#in").value.trim().toUpperCase()}}});
+  const{data,error}=await sb.auth.signUp({email:em,password:pw,options:{data:{full_name:nm,initials:ini}}});
   a.busy=false;
   if(error){a.err=netErr(error)||error.message;render();return}
   if(!data.session){a.mode="login";a.info="Account created. Confirm your email if asked, then sign in. An administrator must approve your account before you can use the app."}
