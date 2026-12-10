@@ -392,13 +392,13 @@ document.addEventListener("submit",async e=>{
  if(f==="login"){
   a.busy=true;a.err="";render();
   const{error}=await sb.auth.signInWithPassword({email:$("#em").value.trim(),password:$("#pw").value});
-  a.busy=false;if(error){a.err=/fetch/i.test(error.message)?"No connection. Sign-in needs internet.":"Invalid email or password.";render()}
+  a.busy=false;if(error){a.err=netErr(error)||"Invalid email or password.";render()}
  }
  if(f==="register"){
   a.busy=true;a.err="";a.info="";render();
   const{data,error}=await sb.auth.signUp({email:$("#em").value.trim(),password:$("#pw").value,options:{data:{full_name:$("#nm").value.trim(),initials:$("#in").value.trim().toUpperCase()}}});
   a.busy=false;
-  if(error){a.err=error.message;render();return}
+  if(error){a.err=netErr(error)||error.message;render();return}
   if(!data.session){a.mode="login";a.info="Account created. Confirm your email if asked, then sign in. An administrator must approve your account before you can use the app."}
   render();
  }
@@ -407,6 +407,7 @@ document.addEventListener("submit",async e=>{
  if(f==="addmail"){const{error}=await sb.from("alert_recipients").insert({email:$("#ne").value.trim().toLowerCase()});S.adm.msg=error?error.message:"Added.";await admLoad()}
 });
 
+const netErr=e=>/fetch|load failed|network/i.test(e.message||"")?"Cannot reach the database ("+(CFG.SUPABASE_URL||"no URL set")+"). Check your internet connection and that SUPABASE_URL in config.js is exactly https://YOUR-PROJECT.supabase.co":"";
 /* ---------- start ---------- */
 (async function init(){
  if(sb){
