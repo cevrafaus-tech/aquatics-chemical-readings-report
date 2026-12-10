@@ -1,5 +1,7 @@
 /* ===== Aquatics Chemical Readings Report ===== */
 const CFG=window.APP_CONFIG||{};
+CFG.SUPABASE_URL=String(CFG.SUPABASE_URL||"").trim().replace(/\/+$/,"").replace(/\/(rest|auth)\/v1$/,"").replace(/\/+$/,"");
+CFG.SUPABASE_ANON_KEY=String(CFG.SUPABASE_ANON_KEY||"").trim();
 const APP_NAME="Aquatics Chemical Readings Report";
 const SHIFTS=[{k:"Morning",from:5,to:12},{k:"Noon",from:12,to:17},{k:"Night",from:17,to:24}];
 const LEVELS=["Full","¾","½","¼","Empty"], LOW=["¼","Empty"];
