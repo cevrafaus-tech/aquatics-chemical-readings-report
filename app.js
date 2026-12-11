@@ -44,7 +44,8 @@ const stepOf=p=>params.indexOf(p)<6?1:2;
 const isAdmin=()=>me&&me.role==="admin"&&me.status==="approved";
 const approved=()=>me&&me.status==="approved";
 const facName=id=>(facilities.find(f=>f.id===id)||{}).name||"";
-const bodiesOf=fid=>bodies.filter(b=>b.facility_id===fid).sort((a,b)=>a.sort-b.sort||a.id-b.id);
+const allBodiesOf=fid=>bodies.filter(b=>b.facility_id===fid).sort((a,b)=>a.sort-b.sort||a.id-b.id);
+const bodiesOf=fid=>allBodiesOf(fid).filter(b=>b.active!==false);
 const bodyName=id=>(bodies.find(b=>b.id===id)||{}).name||"Body of water";
 const bodyNo=id=>{const b=bodies.find(x=>x.id===id);return b?bodiesOf(b.facility_id).findIndex(x=>x.id===id)+1:0};
 function toast(t){const e=document.createElement("div");e.className="toast";e.textContent=t;document.body.appendChild(e);setTimeout(()=>e.remove(),3200)}
@@ -257,7 +258,7 @@ function vTrend(){
 
 /* ---------- printable report (same layout as the paper log) ---------- */
 function sheetHTML(fid,date){
- const bs=bodiesOf(fid),rows=allRows().filter(r=>r.facility_id===fid&&r.reading_date===date);
+ const rows=allRows().filter(r=>r.facility_id===fid&&r.reading_date===date),bs=allBodiesOf(fid).filter(b=>b.active!==false||rows.some(r=>r.body_id===b.id));
  const chunks=[];for(let i=0;i<Math.max(bs.length,1);i+=4)chunks.push(bs.slice(i,i+4));
  const ini=sh=>[...new Set(rows.filter(r=>r.shift===sh&&r.initials).map(r=>r.initials))].join(", ");
  const cell=(b,sh,p)=>{
@@ -302,7 +303,7 @@ function vAdmin(){
  const tabs=`<div class="tabs2" role="tablist">${[["users","Users"],["fac","Facilities"],["rng","Ranges"],["mail","Alert emails"]].map(([k,l])=>`<button data-atab="${k}" class="${t===k?"on":""}">${l}</button>`).join("")}</div>`;
  let b="";
  if(t==="users")b=A.users.map(u=>`<div class="card"><b>${esc(u.full_name||"(no name)")}</b> <span class="pill ${u.status==="approved"?"ok":u.status==="pending"?"pend":"bad"}">${u.status}</span> ${u.role==="admin"?`<span class="pill">admin</span>`:""}<div class="muted">${esc(u.email)} · ${esc(u.initials||"")}</div><div class="row" style="margin-top:8px;flex-wrap:wrap">${u.status!=="approved"?`<button class="btn sm" data-adm="approve" data-id="${u.id}">Approve</button>`:""}${u.status==="approved"&&u.id!==me.id?`<button class="btn sec sm" data-adm="disable" data-id="${u.id}">Disable</button>`:""}${u.id!==me.id&&u.status==="approved"?`<button class="btn sec sm" data-adm="${u.role==="admin"?"mkstaff":"mkadmin"}" data-id="${u.id}">${u.role==="admin"?"Make staff":"Make admin"}</button>`:""}</div></div>`).join("")||`<div class="muted">No users yet.</div>`;
- if(t==="fac")b=`<form class="card inline" data-form="addfac"><input id="nf" placeholder="New facility name" required aria-label="New facility name"><button class="btn sm" type="submit">Add</button></form>`+facilities.map(f=>`<div class="card"><b>${esc(f.name)}</b>${bodiesOf(f.id).map((x,i)=>`<div class="muted" style="margin-top:4px">Body of water ${i+1}: ${esc(x.name)}</div>`).join("")||`<div class="muted">No bodies of water yet.</div>`}<form class="inline" style="margin-top:8px" data-form="addbody" data-fid="${f.id}"><input placeholder="New body of water" required aria-label="New body of water for ${esc(f.name)}"><button class="btn sm" type="submit">Add</button></form></div>`).join("");
+ if(t==="fac")b=`<form class="card inline" data-form="addfac"><input id="nf" placeholder="New facility name" required aria-label="New facility name"><button class="btn sm" type="submit">Add</button></form>`+facilities.map(f=>`<div class="card"><b>${esc(f.name)}</b>${allBodiesOf(f.id).map((x,i,arr)=>`<div style="margin-top:10px;border-top:1px solid #EEF3F5;padding-top:10px"><div class="muted">Body of water ${i+1}${x.active===false?` <span class="pill pend">archived</span>`:""}</div><div class="inline"><input id="bn_${x.id}" value="${esc(x.name)}" aria-label="Name of body of water ${i+1}"><button class="btn sec sm" data-bsave="${x.id}">Save</button></div><div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="btn sec sm" data-bmove="${x.id}" data-dir="-1" ${i===0?"disabled":""} aria-label="Move up">↑</button><button class="btn sec sm" data-bmove="${x.id}" data-dir="1" ${i===arr.length-1?"disabled":""} aria-label="Move down">↓</button><button class="btn sec sm" data-barch="${x.id}" data-val="${x.active===false?1:0}">${x.active===false?"Restore":"Archive"}</button><button class="btn sec sm" style="color:var(--bad);border-color:var(--bad)" data-bdel="${x.id}">Delete</button></div></div>`).join("")||`<div class="muted">No bodies of water yet.</div>`}<form class="inline" style="margin-top:8px" data-form="addbody" data-fid="${f.id}"><input placeholder="New body of water" required aria-label="New body of water for ${esc(f.name)}"><button class="btn sm" type="submit">Add</button></form></div>`).join("");
  if(t==="rng")b=`<div class="card"><div class="muted">Leave a field empty for no limit. Changes apply to all facilities.</div>${params.filter(p=>p.kind==="number").map(p=>`<div class="rng"><span>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}</span><input inputmode="decimal" id="rmin_${p.key}" value="${p.min_val??""}" placeholder="min" aria-label="${esc(p.label)} minimum"><input inputmode="decimal" id="rmax_${p.key}" value="${p.max_val??""}" placeholder="max" aria-label="${esc(p.label)} maximum"><button class="btn sec sm" data-rsave="${p.key}">Save</button></div>`).join("")}</div>`;
  if(t==="mail")b=`<div class="card"><div class="muted">These addresses receive an email whenever a reading is out of range.</div>${A.recips.map(r=>`<div class="sample"><div class="g">${esc(r.email)}</div><button class="btn sec sm" data-rdel="${esc(r.email)}">Remove</button></div>`).join("")}<form class="inline" style="margin-top:8px" data-form="addmail"><input type="email" id="ne" placeholder="supervisor@example.com" required aria-label="Email address"><button class="btn sm" type="submit">Add</button></form></div>`;
  return header("Admin",esc(me.full_name||""),"home")+`<main>${tabs}${A.msg?`<div class="notice" role="status">${esc(A.msg)}</div>`:""}${b}</main>`;
@@ -368,6 +369,17 @@ document.addEventListener("click",async e=>{
   const k=D.rsave,v=s=>{const x=$("#"+s+"_"+k).value.trim();return x===""?null:parseFloat(x)};
   const{error}=await sb.from("parameters").update({min_val:v("rmin"),max_val:v("rmax")}).eq("key",k);
   S.adm.msg=error?error.message:"Range saved.";await pullConfig();render();return}
+ if(D.bsave){const n=$("#bn_"+D.bsave).value.trim();if(!n){toast("Enter a name.");return}
+  const{error}=await sb.from("bodies").update({name:n}).eq("id",+D.bsave);S.adm.msg=error?(error.code==="23505"?"That name already exists in this facility.":error.message):"Name saved.";await pullConfig();render();return}
+ if(D.bmove){const b=bodies.find(x=>x.id===+D.bmove),arr=allBodiesOf(b.facility_id),i=arr.findIndex(x=>x.id===b.id),j=i+ +D.dir;if(j<0||j>=arr.length)return;
+  [arr[i],arr[j]]=[arr[j],arr[i]];let err=null;
+  for(let k=0;k<arr.length;k++){if(arr[k].sort!==k+1){const{error}=await sb.from("bodies").update({sort:k+1}).eq("id",arr[k].id);if(error)err=error}}
+  S.adm.msg=err?err.message:"Order saved.";await pullConfig();render();return}
+ if(D.barch){const{error}=await sb.from("bodies").update({active:D.val==="1"}).eq("id",+D.barch);S.adm.msg=error?error.message:(D.val==="1"?"Restored.":"Archived: hidden from the app, history kept.");await pullConfig();render();return}
+ if(D.bdel){const b=bodies.find(x=>x.id===+D.bdel);if(!confirm(`Delete "${b.name}" permanently? This cannot be undone.`))return;
+  const{error}=await sb.from("bodies").delete().eq("id",+D.bdel);
+  S.adm.msg=error?(error.code==="23503"?`"${b.name}" has recorded readings, so it cannot be deleted. Use Archive to hide it and keep the history.`:error.message):"Deleted.";
+  await pullConfig();render();return}
  if(D.rdel){const{error}=await sb.from("alert_recipients").delete().eq("email",D.rdel);S.adm.msg=error?error.message:"Removed.";await admLoad();return}
 });
 document.addEventListener("input",e=>{
