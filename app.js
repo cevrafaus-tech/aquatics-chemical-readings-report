@@ -284,8 +284,8 @@ function sheetHTML(fid,date){
 }
 function vReport(){
  return header("Daily log report",esc(facName(S.fac)),"home")+`<main class="rep"><div class="noprint">${facSel()}${dateNav()}</div>
- <button class="btn noprint" onclick="print()">Print / Save as PDF</button>
- <div class="muted noprint">Landscape, same layout as the paper log. In the print dialog choose “Save as PDF”. If printing does not open inside the installed app, open the website in Safari.</div>
+ <button class="btn noprint" data-pdf>Download PDF (Letter, landscape)</button><button class="btn sec noprint" onclick="print()">Print</button>
+ <div class="muted noprint">The PDF is always one Letter landscape page. The preview below is only a guide.</div>
  <div class="tw">${sheetHTML(S.fac,S.date)}</div></main>`+nav("sum");
 }
 
@@ -301,6 +301,93 @@ function fitSheets(){
  });
 }
 window.addEventListener("beforeprint",fitSheets);
+
+
+/* ---------- direct PDF (Letter landscape, 1 page) ---------- */
+function reportCanvas(fid,date){
+ const rowsD=allRows().filter(r=>r.facility_id===fid&&r.reading_date===date);
+ const bs=allBodiesOf(fid).filter(b=>b.active!==false||rowsD.some(r=>r.body_id===b.id));
+ const n=Math.max(4,bs.length),cols=Array.from({length:n},(_,i)=>bs[i]||null);
+ const k=200/72,PW=792,PH=612,M=29,F="Helvetica, Arial, sans-serif";
+ const cv=document.createElement("canvas");cv.width=Math.round(PW*k);cv.height=Math.round(PH*k);
+ const c=cv.getContext("2d");c.scale(k,k);c.fillStyle="#fff";c.fillRect(0,0,PW,PH);c.textBaseline="alphabetic";
+ const font=(sz,w,st)=>{c.font=`${st||""} ${w||""} ${sz}px ${F}`.trim()};
+ const wrap=(t,w)=>{const L=[];let l="";for(const x of String(t).split(" ")){const tt=l?l+" "+x:x;if(c.measureText(tt).width>w&&l){L.push(l);l=x}else l=tt}if(l)L.push(l);return L};
+ const W=PW-2*M;let y=M+9;
+ c.fillStyle="#000";c.textAlign="center";
+ font(12,"bold");c.fillText("CITY OF MIAMI — PARKS & RECREATION — AQUATICS DIVISION",PW/2,y);y+=16;
+ font(14,"bold");c.fillText("AQUATIC FACILITY CHEMICAL READINGS LOG",PW/2,y);y+=12;
+ font(8,"","italic");c.fillText("Record actual readings three times daily: MORNING • NOON • NIGHT",PW/2,y);y+=14;
+ c.textAlign="left";font(8.5,"bold");c.fillText("Facility / Park: "+facName(fid),M,y);c.fillText("Date: "+mdy(date),M+260,y);y+=10;
+ font(7.5);
+ wrap("INSTRUCTIONS: Enter the measured value for each parameter at each required time. Write N/A only when the parameter does not apply. Record staff initials for each reading period. Continue using all required facility-specific water-quality logs and follow City procedures for out-of-range results; notify the supervisor and take required corrective action.",W).forEach(l=>{c.fillText(l,M,y);y+=9});
+ y+=3;
+ /* footer text (measured first so the table can use the remaining height) */
+ const ini=sh=>[...new Set(rowsD.filter(r=>r.shift===sh&&r.initials).map(r=>r.initials))].join(", ")||"________";
+ font(7);
+ const foot=[];
+ foot.push({t:`Staff initials by reading period:  Morning: ${ini("Morning")}    Noon: ${ini("Noon")}    Night: ${ini("Night")}`,b:1});
+ foot.push({t:"Abbreviations/notes for facility-specific bodies of water:",b:1});
+ bs.forEach(b=>{const nt=rowsD.filter(r=>r.body_id===b.id&&r.notes).map(r=>`${r.shift} ${t12s(r.sample_time)}: ${r.notes}`).join(" · ");wrap(`${b.name}: ${nt||"________________________"}`,W).forEach(l=>foot.push({t:l}))});
+ wrap("IMPORTANT: This log supplements the Daily Aquatic Facility Safety Checklist. It does not replace any required chemical test records, controller records, operating logs, or applicable testing frequency and response procedures.",W).forEach((l,i)=>foot.push({t:l,gap:i===0?4:0}));
+ const footH=foot.reduce((s,l)=>s+8.5+(l.gap||0),0)+6;
+ /* table: shrink the font until it fits the page */
+ const pw=105,cw=(W-pw)/(n*3),top=y,avail=PH-M-footH-top;
+ const cell=(b,sh,p)=>b?rowsD.filter(r=>r.body_id===b.id&&r.shift===sh&&r.vals[p.key]!=null&&r.vals[p.key]!=="").sort((x,z)=>x.sample_time.localeCompare(z.sample_time)):[];
+ let f=7.5,lay;
+ for(;f>=3;f-=.25){
+  font(f,"bold");
+  const hn=Math.max(1,...cols.map(b=>b?wrap(b.name,cw*3-4).length:1));
+  const h1=(1+hn)*(f+1.2)+3,h2=f+5;
+  const rh=params.map(p=>{let m=1;cols.forEach(b=>SHIFTS.forEach(s=>{m=Math.max(m,cell(b,s.k,p).length)}));
+    let lab=wrap(SHEET_LABELS[p.key]||p.label,pw-6).length;return Math.max(f*2.4,Math.max(m,lab)*(f+1)+3)});
+  const tot=h1+h2+rh.reduce((s,v)=>s+v,0);
+  lay={f,h1,h2,rh,tot};if(tot<=avail)break;
+ }
+ f=lay.f;let x0=M,yy=top;
+ const box=(x,y2,w,h,fill)=>{if(fill){c.fillStyle=fill;c.fillRect(x,y2,w,h)}c.strokeStyle="#333";c.lineWidth=.5;c.strokeRect(x,y2,w,h)};
+ c.textAlign="center";
+ box(x0,yy,pw,lay.h1+lay.h2,"#2b3a42");c.fillStyle="#fff";font(f,"bold");
+ wrap("CHEMICAL / SYSTEM PARAMETER",pw-6).forEach((l,i,A)=>c.fillText(l,x0+pw/2,yy+(lay.h1+lay.h2)/2+(i-(A.length-1)/2)*(f+1)+f/3));
+ cols.forEach((b,i)=>{const x=x0+pw+i*3*cw;box(x,yy,3*cw,lay.h1,"#2b3a42");c.fillStyle="#fff";font(f,"bold");
+  c.fillText(`BODY OF WATER #${i+1}`,x+1.5*cw,yy+f+2);
+  if(b)wrap(b.name.toUpperCase(),3*cw-4).forEach((l,j)=>c.fillText(l,x+1.5*cw,yy+f+2+(j+1)*(f+1.2)));
+  SHIFTS.forEach((s,j)=>{box(x+j*cw,yy+lay.h1,cw,lay.h2,"#4a5a63");c.fillStyle="#fff";font(f*.8,"bold");c.fillText(s.k.toUpperCase(),x+j*cw+cw/2,yy+lay.h1+lay.h2/2+f/3)})});
+ yy+=lay.h1+lay.h2;
+ params.forEach((p,ri)=>{const h=lay.rh[ri];
+  box(x0,yy,pw,h);c.fillStyle="#000";c.textAlign="left";font(f,"bold");
+  wrap(SHEET_LABELS[p.key]||p.label,pw-6).forEach((l,i,A)=>c.fillText(l,x0+3,yy+h/2+(i-(A.length-1)/2)*(f+1)+f/3));
+  cols.forEach((b,i)=>SHIFTS.forEach((s,j)=>{const x=x0+pw+(i*3+j)*cw;box(x,yy,cw,h);
+   const rs=cell(b,s.k,p);c.fillStyle="#000";c.textAlign="center";
+   if(rs.length===1){font(f);c.fillText(String(rs[0].vals[p.key]),x+cw/2,yy+h/2+f/3)}
+   else rs.forEach((r,q)=>{font(f*.85);c.fillText(`${t12s(r.sample_time)} ${r.vals[p.key]}`,x+cw/2,yy+(h-rs.length*(f+1))/2+(q+1)*(f+1)-1)})}));
+  yy+=h});
+ /* footer */
+ c.textAlign="left";c.fillStyle="#000";yy+=8;
+ foot.forEach(l=>{yy+=(l.gap||0);font(7,l.b?"bold":"");c.fillText(l.t,M,yy);yy+=8.5});
+ return cv;
+}
+function pdfFromJpeg(dataUrl,wPx,hPx){
+ const bin=atob(dataUrl.split(",")[1]),img=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)img[i]=bin.charCodeAt(i);
+ const enc=s=>new TextEncoder().encode(s),parts=[],offs=[];let len=0;
+ const push=u=>{parts.push(u);len+=u.length};
+ push(enc("%PDF-1.4\n"));
+ const obj=(id,body)=>{offs[id]=len;push(enc(`${id} 0 obj\n`));push(typeof body==="string"?enc(body):body);push(enc("\nendobj\n"))};
+ obj(1,"<< /Type /Catalog /Pages 2 0 R >>");
+ obj(2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+ obj(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >>");
+ const cs="q 792 0 0 612 0 0 cm /Im0 Do Q";obj(4,`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+ offs[5]=len;push(enc(`5 0 obj\n<< /Type /XObject /Subtype /Image /Width ${wPx} /Height ${hPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`));push(img);push(enc("\nendstream\nendobj\n"));
+ const xr=len;let x=`xref\n0 6\n0000000000 65535 f \n`;for(let i=1;i<=5;i++)x+=String(offs[i]).padStart(10,"0")+" 00000 n \n";
+ push(enc(x+`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`));
+ return new Blob(parts,{type:"application/pdf"});
+}
+function downloadReportPDF(){
+ const cv=reportCanvas(S.fac,S.date),blob=pdfFromJpeg(cv.toDataURL("image/jpeg",.92),cv.width,cv.height);
+ const name=`Aquatics-Chemical-Readings-${facName(S.fac).replace(/[^A-Za-z0-9]+/g,"-")}-${S.date}.pdf`;
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
 
 /* ---------- admin ---------- */
 async function admLoad(){
@@ -376,6 +463,7 @@ document.addEventListener("click",async e=>{
  if(D.day){S.date=addDays(S.date,+D.day);render();pull(S.fac,S.date,S.date).then(render);return}
  if(D.week){S.trend.end=addDays(S.trend.end,7*+D.week);render();pull(S.fac,addDays(S.trend.end,-6),S.trend.end).then(render);return}
  if(D.export!==undefined){const b=new Blob(["﻿"+csv()],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=`readings-${facName(S.fac)}-${S.date}.csv`;a.click();return}
+ if(D.pdf!==undefined){downloadReportPDF();return}
  if(D.atab){S.adm.tab=D.atab;S.adm.msg="";render();return}
  if(D.adm){const m={approve:{status:"approved"},disable:{status:"disabled"},mkadmin:{role:"admin"},mkstaff:{role:"staff"}}[D.adm];await admUpdate(D.id,m);return}
  if(D.rsave){
