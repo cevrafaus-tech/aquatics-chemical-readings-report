@@ -259,7 +259,7 @@ function vTrend(){
 /* ---------- printable report (same layout as the paper log) ---------- */
 function sheetHTML(fid,date){
  const rows=allRows().filter(r=>r.facility_id===fid&&r.reading_date===date),bs=allBodiesOf(fid).filter(b=>b.active!==false||rows.some(r=>r.body_id===b.id));
- const chunks=[];for(let i=0;i<Math.max(bs.length,1);i+=4)chunks.push(bs.slice(i,i+4));
+ const chunks=[bs];
  const ini=sh=>[...new Set(rows.filter(r=>r.shift===sh&&r.initials).map(r=>r.initials))].join(", ");
  const cell=(b,sh,p)=>{
   if(!b)return "<td></td>";
@@ -268,8 +268,8 @@ function sheetHTML(fid,date){
   return `<td>${rs.length>1?rs.map(r=>`<div><i>${t12s(r.sample_time)}</i>${esc(r.vals[p.key])}</div>`).join(""):esc(rs[0].vals[p.key])}</td>`;
  };
  return chunks.map(ch=>{
-  const cols=[0,1,2,3].map(i=>ch[i]||null);
-  const head1=cols.map((b,i)=>`<th class="h" colspan="3">BODY OF WATER #${(bs.indexOf(ch[0])||0)+i+1}${b?`: ${esc(b.name)}`:""}</th>`).join("");
+  const cols=Array.from({length:Math.max(4,ch.length)},(_,i)=>ch[i]||null);
+  const head1=cols.map((b,i)=>`<th class="h" colspan="3">BODY OF WATER #${i+1}${b?`: ${esc(b.name)}`:""}</th>`).join("");
   const head2=cols.map(()=>SHIFTS.map(s=>`<th class="s">${s.k.toUpperCase()}</th>`).join("")).join("");
   const body=params.map(p=>`<tr><td class="p">${SHEET_LABELS[p.key]||esc(p.label)}</td>${cols.map(b=>SHIFTS.map(s=>cell(b,s.k,p)).join("")).join("")}</tr>`).join("");
   const notes=ch.map(b=>{const n=rows.filter(r=>r.body_id===b.id&&r.notes).map(r=>`${r.shift} ${t12s(r.sample_time)}: ${esc(r.notes)}`).join(" · ");return `<div>${esc(b.name)}: ${n||"________________________________"}</div>`}).join("");
@@ -290,11 +290,17 @@ function vReport(){
 }
 
 function fitSheets(){
- const maxH=7.2*96,maxW=10*96;
- document.querySelectorAll(".sheet").forEach(s=>{s.style.zoom="";s.style.width=maxW+"px";const h=s.scrollHeight,w=s.scrollWidth;const z=Math.min(1,maxH/h,maxW/w);if(z<1)s.style.zoom=z.toFixed(3)});
+ /* One letter-landscape page: printable area is about 10.0 x 7.1 in (960 x 682 px). */
+ document.querySelectorAll(".sheet").forEach(s=>{
+  s.style.zoom="";
+  const n=s.querySelectorAll("tr:nth-child(2) th").length;
+  const W=Math.max(960,150+n*40);
+  s.style.width=W+"px";
+  const h=s.scrollHeight;
+  s.style.zoom=Math.min(1,960/W,682/h).toFixed(3);
+ });
 }
-function unfitSheets(){document.querySelectorAll(".sheet").forEach(s=>{s.style.zoom="";s.style.width=""})}
-window.addEventListener("beforeprint",fitSheets);window.addEventListener("afterprint",unfitSheets);
+window.addEventListener("beforeprint",fitSheets);
 
 /* ---------- admin ---------- */
 async function admLoad(){
@@ -324,6 +330,7 @@ function render(){
  else h=({home:vHome,new:vNew,sum:vSum,trend:vTrend,report:vReport,admin:vAdmin})[S.view]();
  const keep=document.activeElement&&document.activeElement.id;
  A.innerHTML=h+vModal();
+ if(S.view==="report"&&S.user&&approved())requestAnimationFrame(fitSheets);
  if(keep){const e=document.getElementById(keep);if(e&&e.tagName!=="SELECT"&&e.type!=="date"){e.focus();try{const l=e.value.length;e.setSelectionRange(l,l)}catch{}}}
 }
 
