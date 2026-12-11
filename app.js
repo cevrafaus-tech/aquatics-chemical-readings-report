@@ -279,8 +279,7 @@ function sheetHTML(fid,date){
   <table><tr><th class="h" rowspan="2">CHEMICAL / SYSTEM PARAMETER</th>${head1}</tr><tr>${head2}</tr>${body}</table>
   <div class="ln"><b>Staff initials by reading period:</b> Morning: ${esc(ini("Morning"))||"________"} &nbsp; Noon: ${esc(ini("Noon"))||"________"} &nbsp; Night: ${esc(ini("Night"))||"________"}</div>
   <div class="ln"><b>Abbreviations/notes for facility-specific bodies of water:</b>${notes}</div>
-  <div class="ln"><b>IMPORTANT:</b> This log supplements the Daily Aquatic Facility Safety Checklist. It does not replace any required chemical test records, controller records, operating logs, or applicable testing frequency and response procedures.</div>
-  <div class="ft">City of Miami Parks &amp; Recreation | Daily Aquatic Facility Safety Checklist | Routine field inspection City of Miami Parks &amp; Recreation | Daily Aquatic Facility Chemical Readings Log | Staff Assignment Rotation Sheet</div></section>`;
+  <div class="ln"><b>IMPORTANT:</b> This log supplements the Daily Aquatic Facility Safety Checklist. It does not replace any required chemical test records, controller records, operating logs, or applicable testing frequency and response procedures.</div></section>`;
  }).join("");
 }
 function vReport(){
@@ -289,6 +288,13 @@ function vReport(){
  <div class="muted noprint">Landscape, same layout as the paper log. In the print dialog choose “Save as PDF”. If printing does not open inside the installed app, open the website in Safari.</div>
  <div class="tw">${sheetHTML(S.fac,S.date)}</div></main>`+nav("sum");
 }
+
+function fitSheets(){
+ const maxH=7.2*96,maxW=10*96;
+ document.querySelectorAll(".sheet").forEach(s=>{s.style.zoom="";s.style.width=maxW+"px";const h=s.scrollHeight,w=s.scrollWidth;const z=Math.min(1,maxH/h,maxW/w);if(z<1)s.style.zoom=z.toFixed(3)});
+}
+function unfitSheets(){document.querySelectorAll(".sheet").forEach(s=>{s.style.zoom="";s.style.width=""})}
+window.addEventListener("beforeprint",fitSheets);window.addEventListener("afterprint",unfitSheets);
 
 /* ---------- admin ---------- */
 async function admLoad(){
