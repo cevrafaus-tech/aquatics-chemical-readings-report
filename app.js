@@ -3,6 +3,7 @@ const CFG=window.APP_CONFIG||{};
 CFG.SUPABASE_URL=String(CFG.SUPABASE_URL||"").trim().replace(/\/+$/,"").replace(/\/(rest|auth)\/v1$/,"").replace(/\/+$/,"");
 CFG.SUPABASE_ANON_KEY=String(CFG.SUPABASE_ANON_KEY||"").trim();
 const APP_NAME="Aquatics Chemical Readings Report";
+const ALERT_FN="swift-worker"; // name of the Edge Function in Supabase (change if you rename it)
 const SHIFTS=[{k:"Morning",from:5,to:12},{k:"Noon",from:12,to:17},{k:"Night",from:17,to:24}];
 const LEVELS=["Full","¾","½","¼","Empty"], LOW=["¼","Empty"];
 const DEFAULT_PARAMS=[
@@ -105,7 +106,7 @@ async function pullConfig(){
 async function fnError(error){let m=error.message||"error";try{const j=await error.context.json();m=j.error||j.message||m}catch{}return m}
 async function notifyAlert(r){
  if(!rowAlerts(r).length)return;
- try{const{error}=await sb.functions.invoke("alert-email",{body:{reading_id:r.id}});
+ try{const{error}=await sb.functions.invoke(ALERT_FN,{body:{reading_id:r.id}});
   if(error)toast("Alert email NOT sent: "+await fnError(error))}
  catch(e){toast("Alert email NOT sent: "+e.message)}
 }
@@ -535,7 +536,7 @@ document.addEventListener("click",async e=>{
   S.adm.msg=error?(error.code==="23503"?`"${b.name}" has recorded readings, so it cannot be deleted. Use Archive to hide it and keep the history.`:error.message):"Deleted.";
   await pullConfig();render();return}
  if(D.mailtest!==undefined){S.adm.msg="Sending test email…";render();
-  try{const{data,error}=await sb.functions.invoke("alert-email",{body:{test:true}});S.adm.msg=error?"Test failed: "+await fnError(error):(data?.message||"Test sent.")}catch(e){S.adm.msg="Test failed: "+e.message}
+  try{const{data,error}=await sb.functions.invoke(ALERT_FN,{body:{test:true}});S.adm.msg=error?"Test failed: "+await fnError(error):(data?.message||"Test sent.")}catch(e){S.adm.msg="Test failed: "+e.message}
   render();return}
  if(D.rdel){const{error}=await sb.from("alert_recipients").delete().eq("email",D.rdel);S.adm.msg=error?error.message:"Removed.";await admLoad();return}
 });
