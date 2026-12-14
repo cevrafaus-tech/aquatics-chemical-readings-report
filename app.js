@@ -23,7 +23,7 @@ const SHEET_LABELS={cl:"Chlorine — Test Kit",phk:"pH — Test Kit",phc:"pH —
 /* ---------- storage ---------- */
 const LS=(k,d)=>{try{const v=JSON.parse(localStorage.getItem("acr_"+k));return v==null?d:v}catch{return d}};
 const setLS=(k,v)=>{try{localStorage.setItem("acr_"+k,JSON.stringify(v))}catch{}};
-let params=LS("params",DEFAULT_PARAMS), facilities=LS("facilities",[]), bodies=LS("bodies",[]);
+let ovr=LS("ovr",[]),params=LS("params",DEFAULT_PARAMS), facilities=LS("facilities",[]), bodies=LS("bodies",[]);
 let me=LS("me",null), cache=LS("cache",{}), outbox=LS("outbox",[]);
 const sb=(CFG.SUPABASE_URL&&CFG.SUPABASE_ANON_KEY&&window.supabase)?supabase.createClient(CFG.SUPABASE_URL,CFG.SUPABASE_ANON_KEY):null;
 
@@ -49,14 +49,19 @@ const bodiesOf=fid=>allBodiesOf(fid).filter(b=>b.active!==false);
 const bodyName=id=>(bodies.find(b=>b.id===id)||{}).name||"Body of water";
 const bodyNo=id=>{const b=bodies.find(x=>x.id===id);return b?bodiesOf(b.facility_id).findIndex(x=>x.id===id)+1:0};
 function toast(t){const e=document.createElement("div");e.className="toast";e.textContent=t;document.body.appendChild(e);setTimeout(()=>e.remove(),3200)}
-function rangeText(p){
+function eff(p,bid){
+ if(!bid)return p;const b=bodies.find(x=>x.id===bid);
+ const o=ovr.find(o=>o.param_key===p.key&&o.body_id===bid)||(b&&ovr.find(o=>o.param_key===p.key&&o.body_id==null&&o.facility_id===b.facility_id));
+ return o?{...p,min_val:o.min_val,max_val:o.max_val}:p;
+}
+function rangeText(p,bid){p=eff(p,bid);
  if(p.kind==="level")return "Alert when ¼ or Empty";
  const a=p.min_val,b=p.max_val;
  if(a!=null&&b!=null)return `Ideal ${a}–${b}${p.unit?" "+p.unit:""}`;
  if(a!=null)return `Minimum ${a}`; if(b!=null)return `Maximum ${b}`;
  return "No range set";
 }
-function status(p,v){
+function status(p,v,bid){p=eff(p,bid);
  if(v==null||v===""||v==="N/A")return null;
  if(p.kind==="level")return LOW.includes(v)?"low":null;
  const n=parseFloat(v); if(isNaN(n))return null;
@@ -65,13 +70,13 @@ function status(p,v){
  return null;
 }
 const alertText=(p,st)=>p.kind==="level"?"⚠ Low level — notify supervisor":`⚠ ${st==="low"?"Below":"Above"} range — notify supervisor`;
-function rowAlerts(r){return params.map(p=>({p,v:r.vals[p.key],st:status(p,r.vals[p.key])})).filter(x=>x.st)}
+function rowAlerts(r){return params.map(p=>({p:eff(p,r.body_id),v:r.vals[p.key],st:status(p,r.vals[p.key],r.body_id)})).filter(x=>x.st)}
 const allRows=()=>{const m={...cache};outbox.forEach(r=>m[r.id]=r);return Object.values(m)};
 const rowsFor=(d,b)=>allRows().filter(r=>r.facility_id===S.fac&&r.reading_date===d&&(b==null||r.body_id===b)).sort((a,b)=>a.sample_time.localeCompare(b.sample_time)||a.body_id-b.body_id);
 const isPending=r=>outbox.some(o=>o.id===r.id);
 
 /* ---------- state ---------- */
-let S={view:"home",date:today(),fac:LS("fac",null),body:null,step:1,draft:null,modal:null,user:null,online:navigator.onLine,
+let S={sf:"All",sb:"all",view:"home",date:today(),fac:LS("fac",null),body:null,step:1,draft:null,modal:null,user:null,online:navigator.onLine,
  auth:{mode:"login",err:"",info:"",busy:false},trend:{body:null,key:"phk",end:today()},missing:[],adm:{tab:"users",users:[],recips:[],msg:""}};
 
 /* ---------- sync ---------- */
@@ -91,19 +96,34 @@ async function pullConfig(){
   const a=await sb.from("parameters").select("*").order("sort"); if(!a.error&&a.data.length){params=a.data;setLS("params",params)}
   const f=await sb.from("facilities").select("*").order("name"); if(!f.error){facilities=f.data;setLS("facilities",facilities)}
   const b=await sb.from("bodies").select("*").order("sort"); if(!b.error){bodies=b.data;setLS("bodies",bodies)}
+  const o=await sb.from("range_overrides").select("*"); if(!o.error){ovr=o.data;setLS("ovr",ovr)}
  }catch(e){}
  if(!facilities.find(f=>f.id===S.fac))S.fac=facilities[0]?.id??null;
  setLS("fac",S.fac);
  const bs=bodiesOf(S.fac);if(!bs.find(b=>b.id===S.body))S.body=bs[0]?.id??null;
 }
+async function fnError(error){let m=error.message||"error";try{const j=await error.context.json();m=j.error||j.message||m}catch{}return m}
+async function notifyAlert(r){
+ if(!rowAlerts(r).length)return;
+ try{const{error}=await sb.functions.invoke("alert-email",{body:{reading_id:r.id}});
+  if(error)toast("Alert email NOT sent: "+await fnError(error))}
+ catch(e){toast("Alert email NOT sent: "+e.message)}
+}
+async function refreshData(){
+ if(!sb||!S.user||!approved()||!S.fac)return;
+ const t=today();await pull(S.fac,addDays(t,-14),t);
+ if(S.date<addDays(t,-14))await pull(S.fac,S.date,S.date);
+ render();
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshData()});
 let flushing=false;
 async function flush(){
  if(!sb||!navigator.onLine||!outbox.length||flushing||!approved())return;
  flushing=true;
  for(const r of [...outbox]){
-  const row={id:r.id,reading_date:r.reading_date,facility_id:r.facility_id,body_id:r.body_id,shift:r.shift,sample_time:r.sample_time,vals:r.vals,initials:r.initials,notes:r.notes};
+  const row={id:r.id,reading_date:r.reading_date,facility_id:r.facility_id,body_id:r.body_id,shift:r.shift,sample_time:r.sample_time,vals:r.vals,initials:r.initials,notes:r.notes,staff_name:r.staff_name||null};
   const{error}=await sb.from("readings").upsert(row,{onConflict:"id"});
-  if(!error){cache[r.id]=row;outbox=outbox.filter(x=>x.id!==r.id)}
+  if(!error){cache[r.id]=row;outbox=outbox.filter(x=>x.id!==r.id);notifyAlert(r)}
   else if(error.code==="23505"){outbox=outbox.filter(x=>x.id!==r.id);toast("A sample already exists for that time and was not saved.")}
   else break;
  }
@@ -141,10 +161,11 @@ function newDraft(body){
 function editDraft(r){S.draft={id:r.id,date:r.reading_date,fac:r.facility_id,body:r.body_id,shift:r.shift,time:r.sample_time,vals:{...r.vals},initials:r.initials||"",notes:r.notes||"",editing:true};S.step=1;S.missing=[];S.view="new"}
 
 /* ---------- UI pieces ---------- */
-function header(t,sub,back){
+const LOGO=`<img class="hlogo" src="logo.png" alt="City of Miami Parks &amp; Recreation" onerror="this.remove()">`;
+function header(t,sub,back,logo){
  const pend=outbox.length;
  const sync=!sb?"":(!S.online?`○ Offline${pend?` · ${pend} pending`:""}`:pend?`◐ ${pend} pending`:"● Synced");
- return `<header>${back?`<button class="back" aria-label="Back" data-go="${back}">‹</button>`:""}<div class="t"><h1>${t}</h1>${sub?`<small>${sub}</small>`:""}</div><div class="sync" role="status">${sync}</div></header>`;
+ return `<header>${back?`<button class="back" aria-label="Back" data-go="${back}">‹</button>`:""}${logo?LOGO:""}<div class="t"><h1>${t}</h1>${sub?`<small>${sub}</small>`:""}</div><div class="sync" role="status">${sync}</div></header>`;
 }
 function nav(a){return `<nav aria-label="Main">${[["home","Today"],["new","Record"],["sum","Summary"],["trend","Trends"]].map(([k,l])=>`<button class="${a===k?"on":""}" data-go="${k}">${l}</button>`).join("")}</nav>`}
 function seg(opts,sel,attr,extra){return `<div class="seg">${opts.map((o,i)=>`<button data-${attr}="${i}" ${extra||""} class="${i===sel?"on":""}">${o}</button>`).join("")}</div>`}
@@ -164,7 +185,7 @@ function collectAlerts(rows){
 function vAuth(){
  if(!sb)return header("Setup needed")+`<div class="login"><div class="notice">The app is not connected to a database yet. Open <b>config.js</b> and fill in SUPABASE_URL and SUPABASE_ANON_KEY (see README).</div></div>`;
  const a=S.auth,reg=a.mode==="register";
- return header(APP_NAME,reg?"Create your staff account":"Sign in")+`<form class="login" data-form="${reg?"register":"login"}">
+ return header(APP_NAME,reg?"Create your staff account":"Sign in",null,true)+`<form class="login" data-form="${reg?"register":"login"}">
  ${reg?`<div class="field"><label for="nm">Full name</label><input id="nm" autocomplete="name" required></div><div class="field"><label for="in">Initials (2–4 letters)</label><input id="in" maxlength="4" autocapitalize="characters" required></div>`:""}
  <div class="field"><label for="em">Email</label><input id="em" type="email" autocomplete="username" required></div>
  <div class="field"><label for="pw">Password${reg?" (min. 8 characters)":""}</label><input id="pw" type="password" minlength="${reg?8:1}" autocomplete="${reg?"new-password":"current-password"}" required></div>
@@ -179,7 +200,7 @@ function vPending(){
 }
 function vHome(){
  const t=today(),rows=rowsFor(t),al=collectAlerts(rows),bs=bodiesOf(S.fac);
- return header("Chemical readings",esc(facName(S.fac)))+`<main>
+ return header("Chemical readings",esc(facName(S.fac)),null,true)+`<main>
  <div class="card">${facSel()}<div class="muted" style="margin-top:10px">Date</div><b>${fmtDate(t,{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</b></div>
  ${al.length?`<section class="alerts" aria-label="Out-of-range alerts"><h2>⚠ ${al.length} out-of-range value${al.length>1?"s":""} today</h2>${alertList(al)}<div class="muted">Notify your supervisor and follow the required corrective action.</div></section>`:""}
  <div class="muted">Take readings in the Morning, Noon and Night shifts. You can record several samples per shift.</div>
@@ -190,12 +211,12 @@ function vHome(){
  <button class="btn sec" data-signout>Sign out</button></main>`+nav("home");
 }
 function fieldNum(p,d){
- const v=d.vals[p.key],na=v==="N/A",st=status(p,v),miss=S.missing.includes(p.key);
- return `<div class="field ${st?"bad":""} ${miss?"missing":""}" id="fld_${p.key}"><label for="f_${p.key}">${esc(p.label)}</label><div class="hint">${rangeText(p)}</div><div class="inp"><div class="box ${na?"dis":""}"><input id="f_${p.key}" data-k="${p.key}" inputmode="decimal" autocomplete="off" value="${na?"":esc(v)}" ${na?"disabled":""} placeholder="${na?"N/A":"0"}"><span>${esc(p.unit)}</span></div><button class="na ${na?"on":""}" data-na="${p.key}" aria-pressed="${na}" aria-label="Mark ${esc(p.label)} as N/A">N/A</button></div><div class="al" id="al_${p.key}" role="status">${st?alertText(p,st):""}</div></div>`;
+ const v=d.vals[p.key],na=v==="N/A",st=status(p,v,d.body),miss=S.missing.includes(p.key);
+ return `<div class="field ${st?"bad":""} ${miss?"missing":""}" id="fld_${p.key}"><label for="f_${p.key}">${esc(p.label)}</label><div class="hint">${rangeText(p,d.body)}</div><div class="inp"><div class="box ${na?"dis":""}"><input id="f_${p.key}" data-k="${p.key}" inputmode="decimal" autocomplete="off" value="${na?"":esc(v)}" ${na?"disabled":""} placeholder="${na?"N/A":"0"}"><span>${esc(p.unit)}</span></div><button class="na ${na?"on":""}" data-na="${p.key}" aria-pressed="${na}" aria-label="Mark ${esc(p.label)} as N/A">N/A</button></div><div class="al" id="al_${p.key}" role="status">${st?alertText(p,st):""}</div></div>`;
 }
 function fieldLev(p,d){
- const v=d.vals[p.key],st=status(p,v),miss=S.missing.includes(p.key),na=v==="N/A";
- return `<div class="field ${st?"bad":""} ${miss?"missing":""}" id="fld_${p.key}"><div class="lbl">${esc(p.label)} level</div><div class="hint">${rangeText(p)}</div><div class="inp"><div style="flex:1">${seg(LEVELS,na?-1:LEVELS.indexOf(v),"lev",`data-k="${p.key}"`)}</div><button class="na ${na?"on":""}" data-na="${p.key}" aria-pressed="${na}" aria-label="Mark ${esc(p.label)} as N/A">N/A</button></div><div class="al" role="status">${st?alertText(p,st):""}</div></div>`;
+ const v=d.vals[p.key],st=status(p,v,d.body),miss=S.missing.includes(p.key),na=v==="N/A";
+ return `<div class="field ${st?"bad":""} ${miss?"missing":""}" id="fld_${p.key}"><div class="lbl">${esc(p.label)} level</div><div class="hint">${rangeText(p,d.body)}</div><div class="inp"><div style="flex:1">${seg(LEVELS,na?-1:LEVELS.indexOf(v),"lev",`data-k="${p.key}"`)}</div><button class="na ${na?"on":""}" data-na="${p.key}" aria-pressed="${na}" aria-label="Mark ${esc(p.label)} as N/A">N/A</button></div><div class="al" role="status">${st?alertText(p,st):""}</div></div>`;
 }
 function vNew(){
  const d=S.draft;
@@ -215,14 +236,26 @@ function vNew(){
  return header(d.editing?"Edit reading":"New reading",`Step ${S.step} of 3 · ${stepT} · ${esc(facName(d.fac))}`,"home")+`<main>${b}</main><div class="actions">${S.step>1?`<button class="btn sec" style="flex:1" data-step="-1">Back</button>`:""}<button class="btn" style="flex:2" data-step="1">${S.step<3?"Continue":"Save reading"}</button></div>`;
 }
 function dateNav(){return `<div class="datenav"><button data-day="-1" aria-label="Previous day">‹</button><input type="date" id="dt" value="${S.date}" aria-label="Date"><button data-day="1" aria-label="Next day">›</button></div>`}
+function who(r){return r.staff_name?`${esc(r.staff_name)} (${esc(r.initials||"")})`:(esc(r.initials)||"—")}
 function vSum(){
- const rows=rowsFor(S.date,S.body);
- const th=rows.map(r=>`<th>${r.shift}<br>${t12(r.sample_time)}</th>`).join("");
- const tr=params.map(p=>`<tr><td>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}</td>${rows.map(r=>{const v=r.vals[p.key],st=status(p,v);return v==null||v===""?`<td class="e">—</td>`:st?`<td class="x">⚠ ${esc(v)}</td>`:`<td class="v">${esc(v)}</td>`}).join("")}</tr>`).join("");
- const lst=rows.map(r=>`<div class="sample"><div class="g"><b>${r.shift} · ${t12(r.sample_time)}</b>${isPending(r)?` <span class="muted">(pending sync)</span>`:""}<div class="muted">Initials: ${esc(r.initials)||"—"}${r.notes?` · ${esc(r.notes)}`:""}</div></div><button class="btn sec sm" data-edit="${r.id}">Edit</button></div>`).join("");
- return header("Daily summary",esc(facName(S.fac)))+`<main>${facSel()}${dateNav()}${bodySel("bsel",S.body)}
- ${rows.length?`<div class="card tw" style="padding:0"><table><tr><th>Parameter</th>${th}</tr>${tr}</table></div><div class="card">${lst}</div>`:`<div class="card muted">No readings recorded for this body of water on ${fmtDate(S.date)}.</div>`}
- <button class="btn" data-go="report">Daily log report (PDF)</button><button class="btn sec" data-export ${rowsFor(S.date).length?"":"disabled"}>Export day (CSV)</button></main>`+nav("sum");
+ const all=rowsFor(S.date),bs=bodiesOf(S.fac),SH=["All",...SHIFTS.map(s=>s.k)];
+ const rows=all.filter(r=>(S.sf==="All"||r.shift===S.sf)&&(S.sb==="all"||r.body_id===+S.sb));
+ const nal=collectAlerts(all).length,people=new Set(all.map(r=>r.staff_name||r.initials||"?")).size;
+ const grid=bs.length?`<div class="card tw" style="padding:0"><table><tr><th>Body of water</th>${SHIFTS.map(s=>`<th>${s.k}</th>`).join("")}</tr>${bs.map(b=>`<tr><td>${esc(b.name)}</td>${SHIFTS.map(s=>{const rs=all.filter(r=>r.body_id===b.id&&r.shift===s.k),al=collectAlerts(rs).length;return rs.length?`<td class="${al?"x":"v"}">${rs.length}${al?` ⚠ ${al}`:""}</td>`:`<td class="e">—</td>`}).join("")}</tr>`).join("")}</table></div>`:"";
+ const cards=rows.map(r=>{
+  const al=rowAlerts(r).length;
+  return `<details class="card smp"><summary><div class="g"><b>${t12(r.sample_time)} · ${r.shift}</b>${al?`<span class="badge">⚠ ${al}</span>`:""}${isPending(r)?` <span class="muted">(pending sync)</span>`:""}<div>${esc(bodyName(r.body_id))}</div><div class="muted">Recorded by ${who(r)}</div></div><span class="chev" aria-hidden="true">›</span></summary>
+  ${params.map(p=>{const v=r.vals[p.key],st=status(p,v,r.body_id);return `<div class="kv"><span>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}</span><b class="${st?"bad":""}">${v==null||v===""?"—":(st?"⚠ ":"")+esc(v)}</b></div>`}).join("")}
+  ${r.notes?`<div class="muted" style="margin-top:6px">Notes: ${esc(r.notes)}</div>`:""}
+  <div style="margin-top:8px"><button class="btn sec sm" data-edit="${r.id}">Edit</button></div></details>`}).join("");
+ return header("Daily summary",`${esc(facName(S.fac))} · all staff`)+`<main>${facSel()}${dateNav()}
+ <div class="card"><b>${all.length}</b> sample${all.length===1?"":"s"} · <b>${people}</b> staff · <b class="${nal?"bad":""}">${nal?"⚠ "+nal:"0"}</b> out-of-range value${nal===1?"":"s"}</div>
+ ${grid}
+ <div class="field"><label for="sbsel">Body of water</label><select id="sbsel"><option value="all">All bodies of water</option>${bs.map(b=>`<option value="${b.id}" ${String(b.id)===String(S.sb)?"selected":""}>${esc(b.name)}</option>`).join("")}</select></div>
+ ${seg(SH,SH.indexOf(S.sf),"sf")}
+ ${rows.length?cards:`<div class="card muted">No samples match on ${fmtDate(S.date)}.</div>`}
+ <button class="btn sec" data-refreshdata>Refresh</button>
+ <button class="btn" data-go="report">Daily log report (PDF)</button><button class="btn sec" data-export ${all.length?"":"disabled"}>Export day (CSV)</button></main>`+nav("sum");
 }
 function chart(rows,days,p){
  const W=360,H=230,L=44,RM=12,T=14,B=34,pw=W-L-RM,ph=H-T-B;
@@ -242,7 +275,7 @@ function chart(rows,days,p){
 }
 function vTrend(){
  const T=S.trend;if(!bodiesOf(S.fac).find(b=>b.id===T.body))T.body=bodiesOf(S.fac)[0]?.id??null;
- const days=[...Array(7)].map((_,i)=>addDays(T.end,i-6)),p=P(T.key)||params[0];
+ const days=[...Array(7)].map((_,i)=>addDays(T.end,i-6)),p=eff(P(T.key)||params[0],T.body);
  const rows=allRows().filter(r=>r.facility_id===S.fac&&r.body_id===T.body&&r.reading_date>=days[0]&&r.reading_date<=days[6]);
  const nums=params.filter(x=>x.kind==="number");
  const sumRows=days.map(d=>{const v=rows.filter(r=>r.reading_date===d).map(r=>parseFloat(r.vals[p.key])).filter(x=>!isNaN(x));
@@ -257,30 +290,40 @@ function vTrend(){
 }
 
 /* ---------- printable report (same layout as the paper log) ---------- */
+function shiftCell(rowsD,bid,shift,p){
+ const rs=rowsD.filter(r=>r.body_id===bid&&r.shift===shift&&r.vals[p.key]!=null&&r.vals[p.key]!=="").sort((x,z)=>x.sample_time.localeCompare(z.sample_time));
+ if(!rs.length)return null;
+ const alarm=rs.some(r=>status(p,r.vals[p.key],bid));
+ if(p.kind==="level"){const v=rs.filter(r=>r.vals[p.key]!=="N/A");return{text:v.length?v[v.length-1].vals[p.key]:"N/A",alarm}}
+ const nums=rs.map(r=>parseFloat(r.vals[p.key])).filter(x=>!isNaN(x));
+ if(!nums.length)return{text:"N/A",alarm:false};
+ return{text:String(+(nums.reduce((s,x)=>s+x,0)/nums.length).toFixed(2)),alarm};
+}
+function reportModel(fid,date){
+ const rowsD=allRows().filter(r=>r.facility_id===fid&&r.reading_date===date);
+ const bs=allBodiesOf(fid).filter(b=>b.active!==false||rowsD.some(r=>r.body_id===b.id));
+ const cols=Array.from({length:Math.max(4,bs.length)},(_,i)=>bs[i]||null);
+ const ini=sh=>[...new Set(rowsD.filter(r=>r.shift===sh&&r.initials).map(r=>r.initials))].join(", ")||"________";
+ const notes=bs.map(b=>({name:b.name,text:rowsD.filter(r=>r.body_id===b.id&&r.notes).map(r=>`${r.shift} ${t12s(r.sample_time)}: ${r.notes}`).join(" · ")}));
+ const alarms=collectAlerts(rowsD).sort((x,z)=>x.time.localeCompare(z.time)).map(a=>`${a.body} · ${a.shift} ${t12(a.time)} — ${a.label}: ${a.v}${a.unit?" "+a.unit:""} (${a.range})`);
+ const cnt=(b,sh)=>b?rowsD.filter(r=>r.body_id===b.id&&r.shift===sh).length:0;
+ return{rowsD,bs,cols,ini,notes,alarms,cnt};
+}
+const REPORT_LEGEND="Each value is the average of all samples taken by all staff during that shift (tank levels show the last reading). Bold * = at least one sample in that shift triggered an alarm. (n) = number of samples.";
 function sheetHTML(fid,date){
- const rows=allRows().filter(r=>r.facility_id===fid&&r.reading_date===date),bs=allBodiesOf(fid).filter(b=>b.active!==false||rows.some(r=>r.body_id===b.id));
- const chunks=[bs];
- const ini=sh=>[...new Set(rows.filter(r=>r.shift===sh&&r.initials).map(r=>r.initials))].join(", ");
- const cell=(b,sh,p)=>{
-  if(!b)return "<td></td>";
-  const rs=rows.filter(r=>r.body_id===b.id&&r.shift===sh&&r.vals[p.key]!=null&&r.vals[p.key]!=="").sort((a,c)=>a.sample_time.localeCompare(c.sample_time));
-  if(!rs.length)return "<td></td>";
-  return `<td>${rs.length>1?rs.map(r=>`<div><i>${t12s(r.sample_time)}</i>${esc(r.vals[p.key])}</div>`).join(""):esc(rs[0].vals[p.key])}</td>`;
- };
- return chunks.map(ch=>{
-  const cols=Array.from({length:Math.max(4,ch.length)},(_,i)=>ch[i]||null);
-  const head1=cols.map((b,i)=>`<th class="h" colspan="3">BODY OF WATER #${i+1}${b?`: ${esc(b.name)}`:""}</th>`).join("");
-  const head2=cols.map(()=>SHIFTS.map(s=>`<th class="s">${s.k.toUpperCase()}</th>`).join("")).join("");
-  const body=params.map(p=>`<tr><td class="p">${SHEET_LABELS[p.key]||esc(p.label)}</td>${cols.map(b=>SHIFTS.map(s=>cell(b,s.k,p)).join("")).join("")}</tr>`).join("");
-  const notes=ch.map(b=>{const n=rows.filter(r=>r.body_id===b.id&&r.notes).map(r=>`${r.shift} ${t12s(r.sample_time)}: ${esc(r.notes)}`).join(" · ");return `<div>${esc(b.name)}: ${n||"________________________________"}</div>`}).join("");
-  return `<section class="sheet"><h3>CITY OF MIAMI — PARKS &amp; RECREATION — AQUATICS DIVISION</h3><h4>AQUATIC FACILITY CHEMICAL READINGS LOG</h4><div class="sub">Record actual readings three times daily: MORNING • NOON • NIGHT</div>
-  <div class="meta"><span>Facility / Park: ${esc(facName(fid))}</span><span>Date: ${mdy(date)}</span></div>
-  <div class="ins"><b>INSTRUCTIONS:</b> Enter the measured value for each parameter at each required time. Write N/A only when the parameter does not apply. Record staff initials for each reading period. Continue using all required facility-specific water-quality logs and follow City procedures for out-of-range results; notify the supervisor and take required corrective action.</div>
-  <table><tr><th class="h" rowspan="2">CHEMICAL / SYSTEM PARAMETER</th>${head1}</tr><tr>${head2}</tr>${body}</table>
-  <div class="ln"><b>Staff initials by reading period:</b> Morning: ${esc(ini("Morning"))||"________"} &nbsp; Noon: ${esc(ini("Noon"))||"________"} &nbsp; Night: ${esc(ini("Night"))||"________"}</div>
-  <div class="ln"><b>Abbreviations/notes for facility-specific bodies of water:</b>${notes}</div>
-  <div class="ln"><b>IMPORTANT:</b> This log supplements the Daily Aquatic Facility Safety Checklist. It does not replace any required chemical test records, controller records, operating logs, or applicable testing frequency and response procedures.</div></section>`;
- }).join("");
+ const m=reportModel(fid,date);
+ const head1=m.cols.map((b,i)=>`<th class="h" colspan="3">BODY OF WATER #${i+1}${b?`: ${esc(b.name)}`:""}</th>`).join("");
+ const head2=m.cols.map(b=>SHIFTS.map(s=>`<th class="s">${s.k.toUpperCase()}${m.cnt(b,s.k)?` (${m.cnt(b,s.k)})`:""}</th>`).join("")).join("");
+ const body=params.map(p=>`<tr><td class="p">${SHEET_LABELS[p.key]||esc(p.label)}</td>${m.cols.map(b=>SHIFTS.map(s=>{const c=b?shiftCell(m.rowsD,b.id,s.k,p):null;return `<td>${c?(c.alarm?`<b>${esc(c.text)}*</b>`:esc(c.text)):""}</td>`}).join("")).join("")}</tr>`).join("");
+ return `<section class="sheet"><div class="top">${LOGO.replace("hlogo","slogo")}<div class="tt"><h3>CITY OF MIAMI — PARKS &amp; RECREATION — AQUATICS DIVISION</h3><h4>AQUATIC FACILITY CHEMICAL READINGS LOG</h4><div class="sub">Record actual readings three times daily: MORNING • NOON • NIGHT</div></div></div>
+ <div class="meta"><span>Facility / Park: ${esc(facName(fid))}</span><span>Date: ${mdy(date)}</span></div>
+ <div class="ins"><b>INSTRUCTIONS:</b> Enter the measured value for each parameter at each required time. Write N/A only when the parameter does not apply. Record staff initials for each reading period. Continue using all required facility-specific water-quality logs and follow City procedures for out-of-range results; notify the supervisor and take required corrective action.</div>
+ <table><tr><th class="h" rowspan="2">CHEMICAL / SYSTEM PARAMETER</th>${head1}</tr><tr>${head2}</tr>${body}</table>
+ <div class="ln"><b>Staff initials by reading period:</b> Morning: ${esc(m.ini("Morning"))} &nbsp; Noon: ${esc(m.ini("Noon"))} &nbsp; Night: ${esc(m.ini("Night"))}</div>
+ <div class="ln"><i>${REPORT_LEGEND}</i></div>
+ ${m.alarms.length?`<div class="ln"><b>ALARMS:</b> ${m.alarms.map(esc).join(" &nbsp;|&nbsp; ")}</div>`:""}
+ <div class="ln"><b>Abbreviations/notes for facility-specific bodies of water:</b>${m.notes.map(n=>`<div>${esc(n.name)}: ${n.text?esc(n.text):"________________________"}</div>`).join("")}</div>
+ <div class="ln"><b>IMPORTANT:</b> This log supplements the Daily Aquatic Facility Safety Checklist. It does not replace any required chemical test records, controller records, operating logs, or applicable testing frequency and response procedures.</div></section>`;
 }
 function vReport(){
  return header("Daily log report",esc(facName(S.fac)),"home")+`<main class="rep"><div class="noprint">${facSel()}${dateNav()}</div>
@@ -304,45 +347,40 @@ window.addEventListener("beforeprint",fitSheets);
 
 
 /* ---------- direct PDF (Letter landscape, 1 page) ---------- */
-function reportCanvas(fid,date){
- const rowsD=allRows().filter(r=>r.facility_id===fid&&r.reading_date===date);
- const bs=allBodiesOf(fid).filter(b=>b.active!==false||rowsD.some(r=>r.body_id===b.id));
- const n=Math.max(4,bs.length),cols=Array.from({length:n},(_,i)=>bs[i]||null);
+let _logo;function loadLogo(){return _logo||(_logo=new Promise(res=>{const i=new Image();i.onload=()=>res(i);i.onerror=()=>res(null);i.src="logo.png"}))}
+function reportCanvas(fid,date,logo){
+ const m=reportModel(fid,date),n=m.cols.length,cols=m.cols,rowsD=m.rowsD;
  const k=200/72,PW=792,PH=612,M=29,F="Helvetica, Arial, sans-serif";
  const cv=document.createElement("canvas");cv.width=Math.round(PW*k);cv.height=Math.round(PH*k);
  const c=cv.getContext("2d");c.scale(k,k);c.fillStyle="#fff";c.fillRect(0,0,PW,PH);c.textBaseline="alphabetic";
  const font=(sz,w,st)=>{c.font=`${st||""} ${w||""} ${sz}px ${F}`.trim()};
  const wrap=(t,w)=>{const L=[];let l="";for(const x of String(t).split(" ")){const tt=l?l+" "+x:x;if(c.measureText(tt).width>w&&l){L.push(l);l=x}else l=tt}if(l)L.push(l);return L};
  const W=PW-2*M;let y=M+9;
+ if(logo){const lh=44,lw=lh*logo.width/logo.height;c.drawImage(logo,M,M-4,lw,lh)}
  c.fillStyle="#000";c.textAlign="center";
  font(12,"bold");c.fillText("CITY OF MIAMI — PARKS & RECREATION — AQUATICS DIVISION",PW/2,y);y+=16;
  font(14,"bold");c.fillText("AQUATIC FACILITY CHEMICAL READINGS LOG",PW/2,y);y+=12;
- font(8,"","italic");c.fillText("Record actual readings three times daily: MORNING • NOON • NIGHT",PW/2,y);y+=14;
+ font(8,"","italic");c.fillText("Record actual readings three times daily: MORNING • NOON • NIGHT",PW/2,y);y+=16;
  c.textAlign="left";font(8.5,"bold");c.fillText("Facility / Park: "+facName(fid),M,y);c.fillText("Date: "+mdy(date),M+260,y);y+=10;
  font(7.5);
  wrap("INSTRUCTIONS: Enter the measured value for each parameter at each required time. Write N/A only when the parameter does not apply. Record staff initials for each reading period. Continue using all required facility-specific water-quality logs and follow City procedures for out-of-range results; notify the supervisor and take required corrective action.",W).forEach(l=>{c.fillText(l,M,y);y+=9});
  y+=3;
- /* footer text (measured first so the table can use the remaining height) */
- const ini=sh=>[...new Set(rowsD.filter(r=>r.shift===sh&&r.initials).map(r=>r.initials))].join(", ")||"________";
- font(7);
- const foot=[];
- foot.push({t:`Staff initials by reading period:  Morning: ${ini("Morning")}    Noon: ${ini("Noon")}    Night: ${ini("Night")}`,b:1});
- foot.push({t:"Abbreviations/notes for facility-specific bodies of water:",b:1});
- bs.forEach(b=>{const nt=rowsD.filter(r=>r.body_id===b.id&&r.notes).map(r=>`${r.shift} ${t12s(r.sample_time)}: ${r.notes}`).join(" · ");wrap(`${b.name}: ${nt||"________________________"}`,W).forEach(l=>foot.push({t:l}))});
- wrap("IMPORTANT: This log supplements the Daily Aquatic Facility Safety Checklist. It does not replace any required chemical test records, controller records, operating logs, or applicable testing frequency and response procedures.",W).forEach((l,i)=>foot.push({t:l,gap:i===0?4:0}));
+ font(7);const foot=[];
+ foot.push({t:`Staff initials by reading period:  Morning: ${m.ini("Morning")}    Noon: ${m.ini("Noon")}    Night: ${m.ini("Night")}`,b:1});
+ wrap(REPORT_LEGEND,W).forEach(l=>foot.push({t:l,i:1}));
+ if(m.alarms.length){const al=wrap("ALARMS: "+m.alarms.join("  |  "),W);al.forEach((l,i)=>foot.push({t:l,b:1,gap:i===0?2:0}))}
+ foot.push({t:"Abbreviations/notes for facility-specific bodies of water:",b:1,gap:2});
+ m.notes.forEach(nn=>wrap(`${nn.name}: ${nn.text||"________________________"}`,W).forEach(l=>foot.push({t:l})));
+ wrap("IMPORTANT: This log supplements the Daily Aquatic Facility Safety Checklist. It does not replace any required chemical test records, controller records, operating logs, or applicable testing frequency and response procedures.",W).forEach((l,i)=>foot.push({t:l,gap:i===0?3:0}));
  const footH=foot.reduce((s,l)=>s+8.5+(l.gap||0),0)+6;
- /* table: shrink the font until it fits the page */
  const pw=105,cw=(W-pw)/(n*3),top=y,avail=PH-M-footH-top;
- const cell=(b,sh,p)=>b?rowsD.filter(r=>r.body_id===b.id&&r.shift===sh&&r.vals[p.key]!=null&&r.vals[p.key]!=="").sort((x,z)=>x.sample_time.localeCompare(z.sample_time)):[];
- let f=7.5,lay;
+ let f=8,lay;
  for(;f>=3;f-=.25){
   font(f,"bold");
   const hn=Math.max(1,...cols.map(b=>b?wrap(b.name,cw*3-4).length:1));
   const h1=(1+hn)*(f+1.2)+3,h2=f+5;
-  const rh=params.map(p=>{let m=1;cols.forEach(b=>SHIFTS.forEach(s=>{m=Math.max(m,cell(b,s.k,p).length)}));
-    let lab=wrap(SHEET_LABELS[p.key]||p.label,pw-6).length;return Math.max(f*2.4,Math.max(m,lab)*(f+1)+3)});
-  const tot=h1+h2+rh.reduce((s,v)=>s+v,0);
-  lay={f,h1,h2,rh,tot};if(tot<=avail)break;
+  const rh=params.map(p=>Math.max(f*2.4,wrap(SHEET_LABELS[p.key]||p.label,pw-6).length*(f+1)+3));
+  const tot=h1+h2+rh.reduce((s,v)=>s+v,0);lay={f,h1,h2,rh,tot};if(tot<=avail)break;
  }
  f=lay.f;let x0=M,yy=top;
  const box=(x,y2,w,h,fill)=>{if(fill){c.fillStyle=fill;c.fillRect(x,y2,w,h)}c.strokeStyle="#333";c.lineWidth=.5;c.strokeRect(x,y2,w,h)};
@@ -352,19 +390,17 @@ function reportCanvas(fid,date){
  cols.forEach((b,i)=>{const x=x0+pw+i*3*cw;box(x,yy,3*cw,lay.h1,"#2b3a42");c.fillStyle="#fff";font(f,"bold");
   c.fillText(`BODY OF WATER #${i+1}`,x+1.5*cw,yy+f+2);
   if(b)wrap(b.name.toUpperCase(),3*cw-4).forEach((l,j)=>c.fillText(l,x+1.5*cw,yy+f+2+(j+1)*(f+1.2)));
-  SHIFTS.forEach((s,j)=>{box(x+j*cw,yy+lay.h1,cw,lay.h2,"#4a5a63");c.fillStyle="#fff";font(f*.8,"bold");c.fillText(s.k.toUpperCase(),x+j*cw+cw/2,yy+lay.h1+lay.h2/2+f/3)})});
+  SHIFTS.forEach((s,j)=>{box(x+j*cw,yy+lay.h1,cw,lay.h2,"#4a5a63");c.fillStyle="#fff";font(f*.8,"bold");const cn=m.cnt(b,s.k);c.fillText(s.k.toUpperCase()+(cn?` (${cn})`:""),x+j*cw+cw/2,yy+lay.h1+lay.h2/2+f/3)})});
  yy+=lay.h1+lay.h2;
  params.forEach((p,ri)=>{const h=lay.rh[ri];
   box(x0,yy,pw,h);c.fillStyle="#000";c.textAlign="left";font(f,"bold");
   wrap(SHEET_LABELS[p.key]||p.label,pw-6).forEach((l,i,A)=>c.fillText(l,x0+3,yy+h/2+(i-(A.length-1)/2)*(f+1)+f/3));
   cols.forEach((b,i)=>SHIFTS.forEach((s,j)=>{const x=x0+pw+(i*3+j)*cw;box(x,yy,cw,h);
-   const rs=cell(b,s.k,p);c.fillStyle="#000";c.textAlign="center";
-   if(rs.length===1){font(f);c.fillText(String(rs[0].vals[p.key]),x+cw/2,yy+h/2+f/3)}
-   else rs.forEach((r,q)=>{font(f*.85);c.fillText(`${t12s(r.sample_time)} ${r.vals[p.key]}`,x+cw/2,yy+(h-rs.length*(f+1))/2+(q+1)*(f+1)-1)})}));
+   const cc=b?shiftCell(rowsD,b.id,s.k,p):null;
+   if(cc){c.fillStyle="#000";c.textAlign="center";font(f*1.05,cc.alarm?"bold":"");c.fillText(cc.text+(cc.alarm?"*":""),x+cw/2,yy+h/2+f/3)}}));
   yy+=h});
- /* footer */
  c.textAlign="left";c.fillStyle="#000";yy+=8;
- foot.forEach(l=>{yy+=(l.gap||0);font(7,l.b?"bold":"");c.fillText(l.t,M,yy);yy+=8.5});
+ foot.forEach(l=>{yy+=(l.gap||0);font(7,l.b?"bold":"",l.i?"italic":"");c.fillText(l.t,M,yy);yy+=8.5});
  return cv;
 }
 function pdfFromJpeg(dataUrl,wPx,hPx){
@@ -382,8 +418,8 @@ function pdfFromJpeg(dataUrl,wPx,hPx){
  push(enc(x+`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`));
  return new Blob(parts,{type:"application/pdf"});
 }
-function downloadReportPDF(){
- const cv=reportCanvas(S.fac,S.date),blob=pdfFromJpeg(cv.toDataURL("image/jpeg",.92),cv.width,cv.height);
+async function downloadReportPDF(){
+ const cv=reportCanvas(S.fac,S.date,await loadLogo()),blob=pdfFromJpeg(cv.toDataURL("image/jpeg",.92),cv.width,cv.height);
  const name=`Aquatics-Chemical-Readings-${facName(S.fac).replace(/[^A-Za-z0-9]+/g,"-")}-${S.date}.pdf`;
  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
@@ -403,8 +439,15 @@ function vAdmin(){
  let b="";
  if(t==="users")b=A.users.map(u=>`<div class="card"><b>${esc(u.full_name||"(no name)")}</b> <span class="pill ${u.status==="approved"?"ok":u.status==="pending"?"pend":"bad"}">${u.status}</span> ${u.role==="admin"?`<span class="pill">admin</span>`:""}<div class="muted">${esc(u.email)} · ${esc(u.initials||"")}</div><div class="row" style="margin-top:8px;flex-wrap:wrap">${u.status!=="approved"?`<button class="btn sm" data-adm="approve" data-id="${u.id}">Approve</button>`:""}${u.status==="approved"&&u.id!==me.id?`<button class="btn sec sm" data-adm="disable" data-id="${u.id}">Disable</button>`:""}${u.id!==me.id&&u.status==="approved"?`<button class="btn sec sm" data-adm="${u.role==="admin"?"mkstaff":"mkadmin"}" data-id="${u.id}">${u.role==="admin"?"Make staff":"Make admin"}</button>`:""}</div></div>`).join("")||`<div class="muted">No users yet.</div>`;
  if(t==="fac")b=`<form class="card inline" data-form="addfac"><input id="nf" placeholder="New facility name" required aria-label="New facility name"><button class="btn sm" type="submit">Add</button></form>`+facilities.map(f=>`<div class="card"><b>${esc(f.name)}</b>${allBodiesOf(f.id).map((x,i,arr)=>`<div style="margin-top:10px;border-top:1px solid #EEF3F5;padding-top:10px"><div class="muted">Body of water ${i+1}${x.active===false?` <span class="pill pend">archived</span>`:""}</div><div class="inline"><input id="bn_${x.id}" value="${esc(x.name)}" aria-label="Name of body of water ${i+1}"><button class="btn sec sm" data-bsave="${x.id}">Save</button></div><div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="btn sec sm" data-bmove="${x.id}" data-dir="-1" ${i===0?"disabled":""} aria-label="Move up">↑</button><button class="btn sec sm" data-bmove="${x.id}" data-dir="1" ${i===arr.length-1?"disabled":""} aria-label="Move down">↓</button><button class="btn sec sm" data-barch="${x.id}" data-val="${x.active===false?1:0}">${x.active===false?"Restore":"Archive"}</button><button class="btn sec sm" style="color:var(--bad);border-color:var(--bad)" data-bdel="${x.id}">Delete</button></div></div>`).join("")||`<div class="muted">No bodies of water yet.</div>`}<form class="inline" style="margin-top:8px" data-form="addbody" data-fid="${f.id}"><input placeholder="New body of water" required aria-label="New body of water for ${esc(f.name)}"><button class="btn sm" type="submit">Add</button></form></div>`).join("");
- if(t==="rng")b=`<div class="card"><div class="muted">Leave a field empty for no limit. Changes apply to all facilities.</div>${params.filter(p=>p.kind==="number").map(p=>`<div class="rng"><span>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}</span><input inputmode="decimal" id="rmin_${p.key}" value="${p.min_val??""}" placeholder="min" aria-label="${esc(p.label)} minimum"><input inputmode="decimal" id="rmax_${p.key}" value="${p.max_val??""}" placeholder="max" aria-label="${esc(p.label)} maximum"><button class="btn sec sm" data-rsave="${p.key}">Save</button></div>`).join("")}</div>`;
- if(t==="mail")b=`<div class="card"><div class="muted">These addresses receive an email whenever a reading is out of range.</div>${A.recips.map(r=>`<div class="sample"><div class="g">${esc(r.email)}</div><button class="btn sec sm" data-rdel="${esc(r.email)}">Remove</button></div>`).join("")}<form class="inline" style="margin-top:8px" data-form="addmail"><input type="email" id="ne" placeholder="supervisor@example.com" required aria-label="Email address"><button class="btn sm" type="submit">Add</button></form></div>`;
+ if(t==="rng"){
+  const sc=A.scope||"g",[kind,sid]=sc==="g"?["g",0]:[sc[0],+sc.slice(2)];
+  const bFid=kind==="b"?(bodies.find(x=>x.id===sid)||{}).facility_id:kind==="f"?sid:null;
+  const opts=`<option value="g">All facilities (default)</option>`+facilities.map(f=>`<optgroup label="${esc(f.name)}"><option value="f:${f.id}" ${sc==="f:"+f.id?"selected":""}>${esc(f.name)} — whole facility</option>${allBodiesOf(f.id).map(x=>`<option value="b:${x.id}" ${sc==="b:"+x.id?"selected":""}>${esc(f.name)} — ${esc(x.name)}</option>`).join("")}</optgroup>`).join("");
+  const here=p=>kind==="g"?null:ovr.find(o=>o.param_key===p.key&&o.facility_id===bFid&&(kind==="b"?o.body_id===sid:o.body_id==null));
+  b=`<div class="card"><div class="field"><label for="rscope">Apply ranges to</label><select id="rscope">${opts.replace('<option value="g">','<option value="g" '+(sc==="g"?"selected":"")+'>')}</select></div><div class="muted">${kind==="g"?"Default ranges, used wherever no specific range is set. Leave a field empty for no limit.":"Specific ranges override the default. Body-of-water ranges override facility ranges. “Use default” removes the override."}</div>
+  ${params.filter(p=>p.kind==="number").map(p=>{const o=here(p),src=o||(kind==="g"?p:null),mn=src?.min_val??"",mx=src?.max_val??"";return `<div class="rng"><span>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}${o?` <span class="pill">custom</span>`:""}</span><input inputmode="decimal" id="rmin_${p.key}" value="${mn}" placeholder="${kind==="g"?"min":"default "+(p.min_val??"–")}" aria-label="${esc(p.label)} minimum"><input inputmode="decimal" id="rmax_${p.key}" value="${mx}" placeholder="${kind==="g"?"max":"default "+(p.max_val??"–")}" aria-label="${esc(p.label)} maximum"><button class="btn sec sm" data-rsave="${p.key}">Save</button>${o?`<button class="btn sec sm" data-rreset="${o.id}">Use default</button>`:""}</div>`}).join("")}</div>`;
+ }
+ if(t==="mail")b=`<div class="card"><div class="muted">These addresses receive an email whenever a reading is out of range.</div>${A.recips.map(r=>`<div class="sample"><div class="g">${esc(r.email)}</div><button class="btn sec sm" data-rdel="${esc(r.email)}">Remove</button></div>`).join("")}<button class="btn sec sm" style="margin-top:10px" data-mailtest>Send test email</button><form class="inline" style="margin-top:8px" data-form="addmail"><input type="email" id="ne" placeholder="supervisor@example.com" required aria-label="Email address"><button class="btn sm" type="submit">Add</button></form></div>`;
  return header("Admin",esc(me.full_name||""),"home")+`<main>${tabs}${A.msg?`<div class="notice" role="status">${esc(A.msg)}</div>`:""}${b}</main>`;
 }
 function vModal(){
@@ -434,7 +477,7 @@ async function save(){
  if(missing.length){S.missing=missing;S.step=stepOf(P(missing[0]));render();window.scrollTo(0,0);return}
  if(!d.initials.trim()){toast("Enter staff initials.");return}
  if(takenTimes(d).has(d.time)){toast("A sample already exists at that time.");return}
- const row={id:d.id,reading_date:d.date,facility_id:d.fac,body_id:d.body,shift:d.shift,sample_time:d.time,vals:d.vals,initials:d.initials.trim().toUpperCase(),notes:d.notes.trim()};
+ const row={id:d.id,reading_date:d.date,facility_id:d.fac,body_id:d.body,shift:d.shift,sample_time:d.time,vals:d.vals,initials:d.initials.trim().toUpperCase(),notes:d.notes.trim(),staff_name:me?.full_name||""};
  setLS("ini",row.initials);
  outbox=outbox.filter(x=>x.id!==row.id);outbox.push(row);setLS("outbox",outbox);
  const al=collectAlerts([row]);
@@ -453,9 +496,11 @@ document.addEventListener("click",async e=>{
  if(D.signout!==undefined){if(outbox.length&&!confirm("Some readings are not synced yet. Sign out anyway?"))return;await sb.auth.signOut();S.user=null;me=null;setLS("me",null);S.view="home";render();return}
  if(D.go){
   if(D.go==="new"){if(!S.body){toast("No body of water is set up for this facility.");return}newDraft(S.body)}
-  S.view=D.go;if(D.go==="admin"){S.adm.msg="";admLoad()}render();window.scrollTo(0,0);return}
+  S.view=D.go;if(["home","sum","trend","report"].includes(D.go))refreshData();if(D.go==="admin"){S.adm.msg="";admLoad()}render();window.scrollTo(0,0);return}
  if(D.open!==undefined){S.body=+D.open;newDraft(S.body);S.view="new";render();window.scrollTo(0,0);return}
  if(D.edit){const r=allRows().find(x=>x.id===D.edit);if(r){editDraft(r);render();window.scrollTo(0,0)}return}
+ if(D.sf!==undefined){S.sf=["All",...SHIFTS.map(s=>s.k)][+D.sf];render();return}
+ if(D.refreshdata!==undefined){await refreshData();toast("Updated");return}
  if(D.per!==undefined){const d=S.draft;d.shift=SHIFTS[+D.per].k;d.time=pickTime(d);render();return}
  if(D.lev!==undefined){S.draft.vals[D.k]=LEVELS[+D.lev];S.missing=S.missing.filter(k=>k!==D.k);render();return}
  if(D.na){const v=S.draft.vals;v[D.na]=v[D.na]==="N/A"?"":"N/A";S.missing=S.missing.filter(k=>k!==D.na);render();return}
@@ -466,6 +511,14 @@ document.addEventListener("click",async e=>{
  if(D.pdf!==undefined){downloadReportPDF();return}
  if(D.atab){S.adm.tab=D.atab;S.adm.msg="";render();return}
  if(D.adm){const m={approve:{status:"approved"},disable:{status:"disabled"},mkadmin:{role:"admin"},mkstaff:{role:"staff"}}[D.adm];await admUpdate(D.id,m);return}
+ if(D.rreset){const{error}=await sb.from("range_overrides").delete().eq("id",+D.rreset);S.adm.msg=error?error.message:"Using default range.";await pullConfig();render();return}
+ if(D.rsave&&(S.adm.scope||"g")!=="g"){
+  const k=D.rsave,sc=S.adm.scope,sid=+sc.slice(2),v=s=>{const x=$("#"+s+"_"+k).value.trim();return x===""?null:parseFloat(x)};
+  const fid=sc[0]==="b"?bodies.find(x=>x.id===sid).facility_id:sid,bid=sc[0]==="b"?sid:null;
+  const old=ovr.find(o=>o.param_key===k&&o.facility_id===fid&&(o.body_id??null)===bid);
+  if(old)await sb.from("range_overrides").delete().eq("id",old.id);
+  const{error}=await sb.from("range_overrides").insert({facility_id:fid,body_id:bid,param_key:k,min_val:v("rmin"),max_val:v("rmax")});
+  S.adm.msg=error?error.message:"Range saved for this "+(bid?"body of water":"facility")+".";await pullConfig();render();return}
  if(D.rsave){
   const k=D.rsave,v=s=>{const x=$("#"+s+"_"+k).value.trim();return x===""?null:parseFloat(x)};
   const{error}=await sb.from("parameters").update({min_val:v("rmin"),max_val:v("rmax")}).eq("key",k);
@@ -481,13 +534,16 @@ document.addEventListener("click",async e=>{
   const{error}=await sb.from("bodies").delete().eq("id",+D.bdel);
   S.adm.msg=error?(error.code==="23503"?`"${b.name}" has recorded readings, so it cannot be deleted. Use Archive to hide it and keep the history.`:error.message):"Deleted.";
   await pullConfig();render();return}
+ if(D.mailtest!==undefined){S.adm.msg="Sending test email…";render();
+  try{const{data,error}=await sb.functions.invoke("alert-email",{body:{test:true}});S.adm.msg=error?"Test failed: "+await fnError(error):(data?.message||"Test sent.")}catch(e){S.adm.msg="Test failed: "+e.message}
+  render();return}
  if(D.rdel){const{error}=await sb.from("alert_recipients").delete().eq("email",D.rdel);S.adm.msg=error?error.message:"Removed.";await admLoad();return}
 });
 document.addEventListener("input",e=>{
  const el=e.target,d=S.draft;if(!d||S.view!=="new")return;
  if(el.dataset.k){
   d.vals[el.dataset.k]=el.value;S.missing=S.missing.filter(k=>k!==el.dataset.k);
-  const p=P(el.dataset.k),st=status(p,el.value),f=document.getElementById("fld_"+p.key);
+  const p=P(el.dataset.k),st=status(p,el.value,d.body),f=document.getElementById("fld_"+p.key);
   f.classList.toggle("bad",!!st);f.classList.remove("missing");document.getElementById("al_"+p.key).textContent=st?alertText(p,st):"";
  }
  if(el.dataset.top)d[el.dataset.top]=el.value;
@@ -496,6 +552,8 @@ document.addEventListener("change",e=>{
  const id=e.target.id;
  if(id==="fsel")switchFacility(+e.target.value);
  if(id==="bsel"){const i=+e.target.value;S.body=i;if(S.view==="new"){S.draft.body=i;S.draft.time=pickTime(S.draft)}render()}
+ if(id==="rscope"){S.adm.scope=e.target.value;S.adm.msg="";render()}
+ if(id==="sbsel"){S.sb=e.target.value;render()}
  if(id==="tsel"){S.draft.time=e.target.value}
  if(id==="dt"){S.date=e.target.value||today();render();pull(S.fac,S.date,S.date).then(render)}
  if(id==="tbody"){S.trend.body=+e.target.value;render()}
