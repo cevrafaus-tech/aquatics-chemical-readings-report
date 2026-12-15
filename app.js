@@ -710,6 +710,7 @@ function vChk(){
  <div class="card"><div class="prog"><b>${ans} of ${CHK_N} items answered</b>${iss?`<span class="bad">⚠ ${iss} issue${iss>1?"s":""}</span>`:""}</div><div class="bar"><i style="width:${Math.round(ans/CHK_N*100)}%"></i></div></div>
  ${secs}${G}${H2}${I}
  <button class="btn" data-csub>Submit checklist</button>
+ <button class="btn sec" data-cpdf>Download PDF (Checklist)</button>
  <div class="muted">SAFETY REMINDER: if a condition may cause serious injury, prevent access and notify the supervisor immediately. Do not attempt unauthorized repairs.</div></main>`+nav("chk");
 }
 function drawSigs(){
@@ -802,6 +803,110 @@ function alertLogHTML(A){
  return `<div class="card" style="margin-top:12px"><b>Recent alert attempts</b><div class="muted">Each time the app tries to send an alert email, the result is recorded here.</div>${L.length?L.map(x=>`<div class="frow"><b>${x.ok?"✓":"✗"} ${esc(x.kind)}</b> · ${new Date(x.created_at).toLocaleString()}<div class="muted">${esc(x.detail||"")}</div></div>`).join(""):`<div class="muted" style="margin-top:8px">No attempts yet. Save a reading with an out-of-range value to test.</div>`}</div>`;
 }
 
+/* ---- Checklist PDF: pages 1-2 of the paper form (Letter portrait) ---- */
+function pdfMulti(pages,PWt,PHt){
+ const enc=s=>new TextEncoder().encode(s),parts=[],offs=[];let len=0;
+ const push=u=>{parts.push(u);len+=u.length};
+ const obj=(id,body)=>{offs[id]=len;push(enc(`${id} 0 obj\n`));push(typeof body==="string"?enc(body):body);push(enc("\nendobj\n"))};
+ push(enc("%PDF-1.4\n"));
+ const n=pages.length,pid=i=>3+i*3,cid=i=>4+i*3,iid=i=>5+i*3;
+ obj(1,"<< /Type /Catalog /Pages 2 0 R >>");
+ obj(2,`<< /Type /Pages /Kids [${pages.map((_,i)=>pid(i)+" 0 R").join(" ")}] /Count ${n} >>`);
+ pages.forEach((p,i)=>{
+  const bin=atob(p.url.split(",")[1]),img=new Uint8Array(bin.length);for(let k=0;k<bin.length;k++)img[k]=bin.charCodeAt(k);
+  obj(pid(i),`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PWt} ${PHt}] /Contents ${cid(i)} 0 R /Resources << /XObject << /Im0 ${iid(i)} 0 R >> >> >>`);
+  const cs=`q ${PWt} 0 0 ${PHt} 0 0 cm /Im0 Do Q`;obj(cid(i),`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+  offs[iid(i)]=len;push(enc(`${iid(i)} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`));push(img);push(enc("\nendstream\nendobj\n"));
+ });
+ const total=3+n*3,xr=len;let x=`xref\n0 ${total}\n0000000000 65535 f \n`;for(let i=1;i<total;i++)x+=String(offs[i]).padStart(10,"0")+" 00000 n \n";
+ push(enc(x+`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`));
+ return new Blob(parts,{type:"application/pdf"});
+}
+const loadImg=u=>new Promise(r=>{if(!u)return r(null);const i=new Image();i.onload=()=>r(i);i.onerror=()=>r(null);i.src=u});
+async function checklistCanvases(fid,date){
+ const doc=getDoc("checklist",fid,date,""),D=doc?doc.data:{},H=D.hdr||{},chk=D.chk||{},fnd=D.find||{},clo=D.clo||{},sig=D.sig||{};
+ const logo=await loadLogo(),s1=await loadImg(sig.e1),s2=await loadImg(sig.e2);
+ const PW=612,PH=792,M=36,W=PW-2*M,k=200/72,BL="#1F4E79",RED="#B3261E",F="Helvetica, Arial, sans-serif";
+ const mk=()=>{const cv=document.createElement("canvas");cv.width=Math.round(PW*k);cv.height=Math.round(PH*k);const c=cv.getContext("2d");c.scale(k,k);c.fillStyle="#fff";c.fillRect(0,0,PW,PH);c.textBaseline="alphabetic";return[cv,c]};
+ const secs=l=>CHK.filter(s=>l.includes(s.id));
+ const findKeys=Object.keys(fnd).filter(x=>fnd[x].loc||fnd[x].act).sort((a,b)=>{const o=x=>x[0]==="m"?"Z"+x:x;return o(a).localeCompare(o(b))});
+ const toolkit=c=>{
+  const font=(sz,w,st)=>{c.font=`${st||""} ${w||""} ${sz}px ${F}`.trim()};
+  const wrap=(t,w)=>{const L=[];String(t).split("\n").forEach(par=>{let l="";for(const x of par.split(" ")){const tt=l?l+" "+x:x;if(c.measureText(tt).width>w&&l){L.push(l);l=x}else l=tt}L.push(l)});return L};
+  const box=(x,y,w,h,fill,stroke)=>{if(fill){c.fillStyle=fill;c.fillRect(x,y,w,h)}if(stroke!==false){c.strokeStyle="#7A8A94";c.lineWidth=.4;c.strokeRect(x,y,w,h)}};
+  const cbox=(cx,cy,sz,on,col)=>{c.strokeStyle="#333";c.lineWidth=.6;c.strokeRect(cx-sz/2,cy-sz/2,sz,sz);if(on){c.strokeStyle=col||"#000";c.lineWidth=1.3;c.beginPath();c.moveTo(cx-sz*.32,cy);c.lineTo(cx-sz*.07,cy+sz*.3);c.lineTo(cx+sz*.36,cy-sz*.32);c.stroke()}};
+  return{font,wrap,box,cbox};
+ };
+ const draw=(c,f,page)=>{
+  const{font,wrap,box,cbox}=toolkit(c);let y=M-6;
+  c.fillStyle="#000";c.textAlign="left";
+  const lh=f+2.2;
+  const section=(s)=>{
+   font(f+1,"bold");c.fillStyle=BL;c.textAlign="left";c.fillText(`${s.id}. ${s.t.toUpperCase().replace("(IF PRESENT)","(IF PRESENT)")}`,M,y+f);y+=f+5;
+   const cw=36,iw=W-3*cw;
+   box(M,y,W,f+6,BL);c.fillStyle="#fff";font(f,"bold");c.textAlign="left";c.fillText("CHECK ITEM",M+3,y+f+1.5);c.textAlign="center";["OK","ISSUE","N/A"].forEach((t,i)=>c.fillText(t,M+iw+cw*i+cw/2,y+f+1.5));y+=f+6;
+   s.items.forEach((it,i)=>{font(f,chk[s.id+i]==="ISSUE"?"bold":"");const L=wrap(it,iw-8),h=Math.max(L.length*(f+1.6)+5,f*2.1);
+    const v=chk[s.id+i];box(M,y,iw,h,v==="ISSUE"?"#FFF1F0":null);
+    c.fillStyle="#000";c.textAlign="left";font(f,v==="ISSUE"?"bold":"");L.forEach((l,j)=>c.fillText(l,M+3,y+f+2+j*(f+1.6)));
+    ["OK","ISSUE","N/A"].forEach((o,j)=>{box(M+iw+cw*j,y,cw,h,v==="ISSUE"?"#FFF1F0":null);cbox(M+iw+cw*j+cw/2,y+h/2,f*.95,v===o,o==="ISSUE"?RED:"#000")});
+    y+=h});
+   y+=f+4;
+  };
+  const logoAt=()=>{if(logo){const lh2=38,lw=lh2*logo.width/logo.height;c.drawImage(logo,M,M-14,lw,lh2)}};
+  if(page===1){
+   logoAt();c.textAlign="center";c.fillStyle=BL;font(f+2.5,"bold");c.fillText("CITY OF MIAMI — PARKS & RECREATION — AQUATICS DIVISION",PW/2,y+f+2);y+=f+9;
+   font(f+5,"bold");c.fillText("DAILY AQUATIC FACILITY SAFETY CHECKLIST",PW/2,y+f+4);y+=f+10;
+   c.fillStyle="#000";font(f-.5,"","italic");c.fillText("Routine field inspection • Complete one form for each aquatic facility each day",PW/2,y+f);y+=f+12;
+   const rows=[[["Facility / Park:",facName(fid)],["Inspection time:",H.time?t12(H.time):""]],[["Date:",mdy(date)],["Weather / conditions:",H.weather||""]],[["Employee name:",H.emp||""],["Supervisor / manager:",H.mgr||""]]];
+   rows.forEach(r=>{r.forEach(([l,v],i)=>{const x=i?PW/2+18:M;c.textAlign="left";font(f,"bold");c.fillStyle="#000";c.fillText(l,x,y+f);font(f+.5,"");c.fillText(v,x+92,y+f-1);c.strokeStyle="#777";c.lineWidth=.4;c.beginPath();c.moveTo(x+90,y+f+1.5);c.lineTo(x+(i?W/2-18:W/2-14),y+f+1.5);c.stroke()});y+=f+9});
+   y+=4;font(f-.3,"");c.fillStyle="#000";wrap("HOW TO COMPLETE: Mark OK = no visible concern; ISSUE = concern found; N/A = not present/not applicable. Follow required pool-opening procedures and maintain chemical readings in the facility log. Do not repair equipment unless authorized. If a serious or uncertain hazard is found, prevent access, notify the Park Manager/supervisor immediately, and follow City procedures.",W).forEach(l=>{c.fillText(l,M,y+f);y+=f+1.5});y+=8;
+   secs(["A","B","C","D"]).forEach(section);
+  }else{
+   logoAt();y+=Math.max(0,34);
+   secs(["E","F"]).forEach(section);
+   // G
+   font(f+1,"bold");c.fillStyle=BL;c.textAlign="left";c.fillText("G. FINDINGS & ACTION TAKEN",M,y+f);y+=f+4;
+   font(f-.5,"","italic");c.fillStyle="#000";c.fillText("Complete for each item marked ISSUE. Attach another page or photos if needed.",M,y+f);y+=f+5;
+   const cols=[18,128,46,132,48,W-18-128-46-132-48],hd=["#","Location / issue observed","Priority","Action taken / area restricted","W/O #","Supervisor notified / time"];
+   let x=M;box(M,y,W,f+6,BL);c.fillStyle="#fff";font(f-.5,"bold");cols.forEach((w,i)=>{c.textAlign=i?"left":"center";c.fillText(hd[i],x+(i?3:w/2),y+f+1.5);x+=w});y+=f+6;
+   const n=Math.max(3,findKeys.length);
+   for(let r=0;r<n;r++){const k2=findKeys[r],x0=fnd[k2]||{};font(f-.5,"");
+    const vals=[String(r+1),(/^[A-F]\d$/.test(k2||"")?`[${k2}] `:"")+(x0.loc||""),x0.pri||"",x0.act||"",x0.wo||"",x0.sup||""];
+    const L=vals.map((v,i)=>i===0?[v]:wrap(v,cols[i]-6));
+    const h=Math.max(f*4.4,Math.max(...L.map(a=>a.length))*(f+1)+6);
+    x=M;cols.forEach((w,i)=>{box(x,y,w,h);c.fillStyle=i===2&&x0.pri==="High"?RED:"#000";c.textAlign=i?"left":"center";font(f-.5,i===2&&x0.pri==="High"?"bold":"");L[i].forEach((l,j)=>c.fillText(l,x+(i?3:w/2),y+f+1+j*(f+1)));x+=w});y+=h}
+   y+=10;
+   // H
+   font(f+1,"bold");c.fillStyle=BL;c.textAlign="left";c.fillText("H. CLOSURE / ESCALATION",M,y+f);y+=f+5;
+   const line=(parts)=>{let x=M;parts.forEach(p=>{if(p.cb!==undefined){cbox(x+f*.5,y+f*.62,f*.95,p.cb);x+=f*1.25;font(f,"");c.fillStyle="#000";c.textAlign="left";c.fillText(p.t,x,y+f);x+=c.measureText(p.t).width+8}else if(p.u){font(f,"");c.fillStyle="#000";c.textAlign="left";c.fillText(p.v||"",x+2,y+f-1);c.strokeStyle="#777";c.lineWidth=.4;c.beginPath();c.moveTo(x,y+f+1.5);c.lineTo(x+p.u,y+f+1.5);c.stroke();x+=p.u+8}else{font(f,"");c.fillStyle="#000";c.textAlign="left";c.fillText(p.t,x,y+f);x+=c.measureText(p.t).width+4}});y+=f+4.5};
+   line([{t:"Any pool, attraction, or area restricted/closed?"},{cb:clo.closed==="No",t:"No"},{cb:clo.closed==="Yes",t:"Yes"},{t:"Area:"},{u:190,v:clo.area}]);
+   line([{t:"Barriers/signs placed where needed?"},{cb:clo.barriers==="N/A",t:"N/A"},{cb:clo.barriers==="Yes",t:"Yes"},{cb:clo.barriers==="No",t:"No"},{t:"   Park Manager/supervisor notified?"},{cb:clo.notified==="Yes",t:"Yes"},{cb:clo.notified==="No",t:"No"}]);
+   line([{t:"Work order / incident report number:"},{u:130,v:clo.wo},{t:"   Unresolved issue remains?"},{cb:clo.unres==="No",t:"No"},{cb:clo.unres==="Yes",t:"Yes"}]);
+   font(f-.4,"bold");c.fillStyle=RED;wrap("If unresolved, keep the affected area closed/restricted and follow up. A work order alone does not make equipment safe. Reopen only after corrective action is verified and reopening is authorized under City procedures.",W).forEach(l=>{c.fillText(l,M,y+f);y+=f+1.2});y+=10;
+   // I
+   font(f+1,"bold");c.fillStyle=BL;c.fillText("I. CERTIFICATION & TWO SIGNATURES",M,y+f);y+=f+4;
+   font(f-.4,"");c.fillStyle="#000";wrap("By signing, each employee confirms the role performed and that entries are accurate to the best of their knowledge. Second signature is a check/review and does not replace required specialist inspections or chemical logs.",W).forEach(l=>{c.fillText(l,M,y+f);y+=f+1.2});y+=4;
+   const cw2=W/2;[["EMPLOYEE 1 — INSPECTOR","e1",s1],["EMPLOYEE 2 — SECOND CHECK / REVIEW","e2",s2]].forEach(([t,key,im],i)=>{const x=M+i*cw2;box(x,y,cw2,f+6,BL);c.fillStyle="#fff";font(f,"bold");c.textAlign="left";c.fillText(t,x+4,y+f+1.5)});y+=f+9;
+   [["e1",s1],["e2",s2]].forEach(([key,im],i)=>{const x=M+i*cw2+4;let yy=y;c.fillStyle="#000";c.textAlign="left";
+    font(f,"");c.fillText("Printed name:",x,yy+f);c.fillText(sig[key+"n"]||"",x+62,yy+f-1);c.strokeStyle="#777";c.lineWidth=.4;c.beginPath();c.moveTo(x+60,yy+f+1.5);c.lineTo(x+cw2-18,yy+f+1.5);c.stroke();yy+=f+20;
+    c.fillText("Signature:",x,yy+f);if(im){const sh=26,sw=Math.min(cw2-90,sh*im.width/im.height);c.drawImage(im,x+46,yy+f-sh+3,sw,sh)}c.beginPath();c.moveTo(x+44,yy+f+1.5);c.lineTo(x+cw2-18,yy+f+1.5);c.stroke();yy+=f+15;
+    c.fillText("Date / time:",x,yy+f);c.fillText(sig[key+"t"]||"",x+52,yy+f-1);c.beginPath();c.moveTo(x+50,yy+f+1.5);c.lineTo(x+cw2-18,yy+f+1.5);c.stroke();if(i)y=yy+f+2});
+   y+=14;font(f-.3,"bold");c.fillStyle=RED;c.textAlign="left";wrap("SAFETY REMINDER: If a condition may cause serious injury, prevent access and notify the supervisor immediately. Do not attempt unauthorized repairs. Follow City procedures, applicable pool rules, and required chemical testing/recordkeeping. This checklist is a routine visual check and does not replace required inspections, water testing, or operating logs.",W).forEach(l=>{c.fillText(l,M,y+f);y+=f+1.2});
+  }
+  return y;
+ };
+ const out=[];
+ for(const page of [1,2]){let cv,c,f=7.6;
+  for(;f>=4.5;f-=.2){[cv,c]=mk();const y=draw(c,f,page);if(y<=PH-26)break}
+  out.push(cv)}
+ return out;
+}
+async function downloadChecklistPDF(){
+ const d=S.c?S.c.d:today(),cvs=await checklistCanvases(S.fac,d);
+ const blob=pdfMulti(cvs.map(cv=>({url:cv.toDataURL("image/jpeg",.92),w:cv.width,h:cv.height})),612,792);
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`Aquatic-Safety-Checklist-${facName(S.fac).replace(/[^A-Za-z0-9]+/g,"-")}-${d}.pdf`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+
 /* ---- events ---- */
 const cycle={"":"on",on:"late",late:"no",no:""};
 document.addEventListener("click",async e=>{
@@ -818,6 +923,7 @@ document.addEventListener("click",async e=>{
   cedit(d=>{const y=d.find[k];y.saved=true;y.mailed=false;y.savedAt=new Date().toISOString();y.sup=y.sup||""});
   toast(navigator.onLine?"Finding saved — emailing supervisor…":"Finding saved — email will be sent when online");render();flushDocs();return}
  if(D.csub!==undefined){submitChecklist();return}
+ if(D.cpdf!==undefined){await downloadChecklistPDF();return}
  if(D.csigc){cedit(d=>{setP(d,"sig."+D.csigc,undefined);setP(d,"sig."+D.csigc+"t",undefined)});render();return}
  if(D.rsh!==undefined){S.r=S.r||{d:today()};S.r.shift=RSHIFTS[+D.rsh];render();return}
  if(D.ccy){const cur=getP((rdoc().doc||{data:{}}).data,D.ccy)||"";redit(d=>{setP(d,D.ccy,cycle[cur]||undefined)});render();return}
