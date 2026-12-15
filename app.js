@@ -156,7 +156,7 @@ function pickTime(d){
  return taken.has(base)?(sl.find(t=>!taken.has(t))||base):base;
 }
 function newDraft(body){
- const d={id:uuid(),date:today(),fac:S.fac,body:body??S.body,shift:defaultShift(),time:"",vals:{},initials:me?.initials||LS("ini",""),notes:"",editing:false};
+ const d={id:uuid(),date:(S.date&&S.date<=today())?S.date:today(),fac:S.fac,body:body??S.body,shift:defaultShift(),time:"",vals:{},initials:me?.initials||LS("ini",""),notes:"",editing:false};
  d.time=pickTime(d);S.draft=d;S.step=1;S.missing=[];
 }
 function editDraft(r){S.draft={id:r.id,date:r.reading_date,fac:r.facility_id,body:r.body_id,shift:r.shift,time:r.sample_time,vals:{...r.vals},initials:r.initials||"",notes:r.notes||"",editing:true};S.step=1;S.missing=[];S.view="new"}
@@ -224,7 +224,10 @@ function vNew(){
  if(!d)return vHome();
  const taken=takenTimes(d),stepT=["Chemicals","System","Initials & notes"][S.step-1];
  let b=bodySel("bsel",d.body)+seg(SHIFTS.map(s=>s.k),SHIFTS.findIndex(s=>s.k===d.shift),"per")
- +`<div class="field"><label for="tsel">Sample time</label><select id="tsel">${slots(d.shift).map(t=>`<option value="${t}" ${t===d.time?"selected":""} ${taken.has(t)?"disabled":""}>${t12(t)}${taken.has(t)?" (already recorded)":""}</option>`).join("")}</select></div>`;
+ +`<div class="field"><label for="ddate">Date</label><input type="date" id="ddate" value="${d.date}" max="${today()}"></div>
+ <div class="field"><label for="tsel">Sample time</label><select id="tsel">${[...new Set([...slots(d.shift),d.time])].sort().map(t=>`<option value="${t}" ${t===d.time?"selected":""} ${taken.has(t)?"disabled":""}>${t12(t)}${taken.has(t)?" (already recorded)":""}${slots(d.shift).includes(t)?"":" (outside shift window)"}</option>`).join("")}</select>
+ <div class="hint" style="margin-top:6px">Late entry? Pick any date and time. Use the exact time below if it is not in the list; the sample stays in the ${d.shift} shift.</div>
+ <input type="time" id="tin" aria-label="Exact sample time" value="${d.time}" style="margin-top:6px"></div>`;
  if(S.step===1)b+=params.slice(0,6).map(p=>fieldNum(p,d)).join("")+`<div class="notice">If a value is out of range, notify your supervisor and take the required corrective action. Use N/A only when the parameter does not apply.</div>`;
  if(S.step===2)b+=params.slice(6).map(p=>p.kind==="level"?fieldLev(p,d):fieldNum(p,d)).join("");
  if(S.step===3){
@@ -357,7 +360,7 @@ function reportCanvas(fid,date,logo){
  const font=(sz,w,st)=>{c.font=`${st||""} ${w||""} ${sz}px ${F}`.trim()};
  const wrap=(t,w)=>{const L=[];let l="";for(const x of String(t).split(" ")){const tt=l?l+" "+x:x;if(c.measureText(tt).width>w&&l){L.push(l);l=x}else l=tt}if(l)L.push(l);return L};
  const W=PW-2*M;let y=M+9;
- if(logo){const lh=44,lw=lh*logo.width/logo.height;c.drawImage(logo,M,M-4,lw,lh)}
+ if(logo){const lh=31,lw=lh*logo.width/logo.height;c.drawImage(logo,M,M-4,lw,lh)}
  c.fillStyle="#000";c.textAlign="center";
  font(12,"bold");c.fillText("CITY OF MIAMI — PARKS & RECREATION — AQUATICS DIVISION",PW/2,y);y+=16;
  font(14,"bold");c.fillText("AQUATIC FACILITY CHEMICAL READINGS LOG",PW/2,y);y+=12;
@@ -549,13 +552,15 @@ document.addEventListener("input",e=>{
  }
  if(el.dataset.top)d[el.dataset.top]=el.value;
 });
-document.addEventListener("change",e=>{
+document.addEventListener("change",async e=>{
  const id=e.target.id;
  if(id==="fsel")switchFacility(+e.target.value);
  if(id==="bsel"){const i=+e.target.value;S.body=i;if(S.view==="new"){S.draft.body=i;S.draft.time=pickTime(S.draft)}render()}
  if(id==="rscope"){S.adm.scope=e.target.value;S.adm.msg="";render()}
  if(id==="sbsel"){S.sb=e.target.value;render()}
- if(id==="tsel"){S.draft.time=e.target.value}
+ if(id==="tsel"){S.draft.time=e.target.value;render()}
+ if(id==="tin"){if(e.target.value){S.draft.time=e.target.value;render()}}
+ if(id==="ddate"){const v=e.target.value;if(v&&v<=today()){S.draft.date=v;S.date=v;await pull(S.fac,v,v);if(takenTimes(S.draft).has(S.draft.time))S.draft.time=pickTime(S.draft);render()}}
  if(id==="dt"){S.date=e.target.value||today();render();pull(S.fac,S.date,S.date).then(render)}
  if(id==="tbody"){S.trend.body=+e.target.value;render()}
  if(id==="tkey"){S.trend.key=e.target.value;render()}
