@@ -114,7 +114,10 @@ async function refreshData(){
  if(!sb||!S.user||!approved()||!S.fac)return;
  const t=today();await pull(S.fac,addDays(t,-14),t);
  if(S.date<addDays(t,-14))await pull(S.fac,S.date,S.date);
- render();
+ await pullDocs(S.fac,addDays(t,-14),t);
+ if(S.c&&S.c.d<addDays(t,-14))await pullDocs(S.fac,S.c.d,S.c.d);
+ if(S.r&&S.r.d<addDays(t,-14))await pullDocs(S.fac,S.r.d,S.r.d);
+ if(idle())render();
 }
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshData()});
 let flushing=false;
@@ -137,11 +140,12 @@ async function boot(){
  const t=today(),old=addDays(t,-45);
  Object.keys(cache).forEach(k=>{if(cache[k].reading_date<old)delete cache[k]});
  await pull(S.fac,addDays(t,-14),t);
- await flush();render();
+ await flush();
+ await pullDocs(S.fac,addDays(t,-14),t);await flushDocs();render();
 }
 async function switchFacility(id){
  S.fac=id;setLS("fac",id);const bs=bodiesOf(id);S.body=bs[0]?.id??null;S.trend.body=S.body;
- render();await pull(id,addDays(today(),-14),today());render();
+ render();await pull(id,addDays(today(),-14),today());await pullDocs(id,addDays(today(),-14),today());render();
 }
 window.addEventListener("online",()=>{S.online=true;if(S.user)boot()});
 window.addEventListener("offline",()=>{S.online=false;render()});
@@ -164,11 +168,11 @@ function editDraft(r){S.draft={id:r.id,date:r.reading_date,fac:r.facility_id,bod
 /* ---------- UI pieces ---------- */
 const LOGO=`<img class="hlogo" src="logo.png" alt="City of Miami Parks &amp; Recreation" onerror="this.remove()">`;
 function header(t,sub,back,logo){
- const pend=outbox.length;
+ const pend=outbox.length+dbox.length;
  const sync=!sb?"":(!S.online?`○ Offline${pend?` · ${pend} pending`:""}`:pend?`◐ ${pend} pending`:"● Synced");
  return `<header>${back?`<button class="back" aria-label="Back" data-go="${back}">‹</button>`:""}${logo?LOGO:""}<div class="t"><h1>${t}</h1>${sub?`<small>${sub}</small>`:""}</div><div class="sync" role="status">${sync}</div></header>`;
 }
-function nav(a){return `<nav aria-label="Main">${[["home","Today"],["new","Record"],["sum","Summary"],["trend","Trends"]].map(([k,l])=>`<button class="${a===k?"on":""}" data-go="${k}">${l}</button>`).join("")}</nav>`}
+function nav(a){return `<nav aria-label="Main">${[["chk","Checklist"],["home","Chemicals"],["rot","Rotation"],["sum","Summary"],["trend","Trends"]].map(([k,l])=>`<button class="${a===k?"on":""}" data-go="${k}">${l}</button>`).join("")}</nav>`}
 function seg(opts,sel,attr,extra){return `<div class="seg">${opts.map((o,i)=>`<button data-${attr}="${i}" ${extra||""} class="${i===sel?"on":""}">${o}</button>`).join("")}</div>`}
 function facSel(){return `<div class="field"><label for="fsel">Facility</label><select id="fsel">${facilities.map(f=>`<option value="${f.id}" ${f.id===S.fac?"selected":""}>${esc(f.name)}</option>`).join("")}</select></div>`}
 function bodySel(id,val){
@@ -201,7 +205,7 @@ function vPending(){
 }
 function vHome(){
  const t=today(),rows=rowsFor(t),al=collectAlerts(rows),bs=bodiesOf(S.fac);
- return header("Chemical readings",esc(facName(S.fac)),null,true)+`<main>
+ return header("Chemicals",esc(facName(S.fac)),null,true)+`<main>
  <div class="card">${facSel()}<div class="muted" style="margin-top:10px">Date</div><b>${fmtDate(t,{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</b></div>
  ${al.length?`<section class="alerts" aria-label="Out-of-range alerts"><h2>⚠ ${al.length} out-of-range value${al.length>1?"s":""} today</h2>${alertList(al)}<div class="muted">Notify your supervisor and follow the required corrective action.</div></section>`:""}
  <div class="muted">Take readings in the Morning, Noon and Night shifts. You can record several samples per shift.</div>
@@ -255,6 +259,7 @@ function vSum(){
  return header("Daily summary",`${esc(facName(S.fac))} · all staff`)+`<main>${facSel()}${dateNav()}
  <div class="card"><b>${all.length}</b> sample${all.length===1?"":"s"} · <b>${people}</b> staff · <b class="${nal?"bad":""}">${nal?"⚠ "+nal:"0"}</b> out-of-range value${nal===1?"":"s"}</div>
  ${grid}
+ ${dayStatusHTML(S.date)}
  <div class="field"><label for="sbsel">Body of water</label><select id="sbsel"><option value="all">All bodies of water</option>${bs.map(b=>`<option value="${b.id}" ${String(b.id)===String(S.sb)?"selected":""}>${esc(b.name)}</option>`).join("")}</select></div>
  ${seg(SH,SH.indexOf(S.sf),"sf")}
  ${rows.length?cards:`<div class="card muted">No samples match on ${fmtDate(S.date)}.</div>`}
@@ -442,7 +447,7 @@ function vAdmin(){
  const tabs=`<div class="tabs2" role="tablist">${[["users","Users"],["fac","Facilities"],["rng","Ranges"],["mail","Alert emails"]].map(([k,l])=>`<button data-atab="${k}" class="${t===k?"on":""}">${l}</button>`).join("")}</div>`;
  let b="";
  if(t==="users")b=A.users.map(u=>`<div class="card"><b>${esc(u.full_name||"(no name)")}</b> <span class="pill ${u.status==="approved"?"ok":u.status==="pending"?"pend":"bad"}">${u.status}</span> ${u.role==="admin"?`<span class="pill">admin</span>`:""}<div class="muted">${esc(u.email)} · ${esc(u.initials||"")}</div><div class="row" style="margin-top:8px;flex-wrap:wrap">${u.status!=="approved"?`<button class="btn sm" data-adm="approve" data-id="${u.id}">Approve</button>`:""}${u.status==="approved"&&u.id!==me.id?`<button class="btn sec sm" data-adm="disable" data-id="${u.id}">Disable</button>`:""}${u.id!==me.id&&u.status==="approved"?`<button class="btn sec sm" data-adm="${u.role==="admin"?"mkstaff":"mkadmin"}" data-id="${u.id}">${u.role==="admin"?"Make staff":"Make admin"}</button>`:""}</div></div>`).join("")||`<div class="muted">No users yet.</div>`;
- if(t==="fac")b=`<form class="card inline" data-form="addfac"><input id="nf" placeholder="New facility name" required aria-label="New facility name"><button class="btn sm" type="submit">Add</button></form>`+facilities.map(f=>`<div class="card"><b>${esc(f.name)}</b>${allBodiesOf(f.id).map((x,i,arr)=>`<div style="margin-top:10px;border-top:1px solid #EEF3F5;padding-top:10px"><div class="muted">Body of water ${i+1}${x.active===false?` <span class="pill pend">archived</span>`:""}</div><div class="inline"><input id="bn_${x.id}" value="${esc(x.name)}" aria-label="Name of body of water ${i+1}"><button class="btn sec sm" data-bsave="${x.id}">Save</button></div><div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="btn sec sm" data-bmove="${x.id}" data-dir="-1" ${i===0?"disabled":""} aria-label="Move up">↑</button><button class="btn sec sm" data-bmove="${x.id}" data-dir="1" ${i===arr.length-1?"disabled":""} aria-label="Move down">↓</button><button class="btn sec sm" data-barch="${x.id}" data-val="${x.active===false?1:0}">${x.active===false?"Restore":"Archive"}</button><button class="btn sec sm" style="color:var(--bad);border-color:var(--bad)" data-bdel="${x.id}">Delete</button></div></div>`).join("")||`<div class="muted">No bodies of water yet.</div>`}<form class="inline" style="margin-top:8px" data-form="addbody" data-fid="${f.id}"><input placeholder="New body of water" required aria-label="New body of water for ${esc(f.name)}"><button class="btn sm" type="submit">Add</button></form></div>`).join("");
+ if(t==="fac")b=`<form class="card inline" data-form="addfac"><input id="nf" placeholder="New facility name" required aria-label="New facility name"><button class="btn sm" type="submit">Add</button></form>`+facilities.map(f=>`<div class="card"><b>${esc(f.name)}</b>${facSettingsHTML(f)}${allBodiesOf(f.id).map((x,i,arr)=>`<div style="margin-top:10px;border-top:1px solid #EEF3F5;padding-top:10px"><div class="muted">Body of water ${i+1}${x.active===false?` <span class="pill pend">archived</span>`:""}</div><div class="inline"><input id="bn_${x.id}" value="${esc(x.name)}" aria-label="Name of body of water ${i+1}"><button class="btn sec sm" data-bsave="${x.id}">Save</button></div><div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="btn sec sm" data-bmove="${x.id}" data-dir="-1" ${i===0?"disabled":""} aria-label="Move up">↑</button><button class="btn sec sm" data-bmove="${x.id}" data-dir="1" ${i===arr.length-1?"disabled":""} aria-label="Move down">↓</button><button class="btn sec sm" data-barch="${x.id}" data-val="${x.active===false?1:0}">${x.active===false?"Restore":"Archive"}</button><button class="btn sec sm" style="color:var(--bad);border-color:var(--bad)" data-bdel="${x.id}">Delete</button></div></div>`).join("")||`<div class="muted">No bodies of water yet.</div>`}<form class="inline" style="margin-top:8px" data-form="addbody" data-fid="${f.id}"><input placeholder="New body of water" required aria-label="New body of water for ${esc(f.name)}"><button class="btn sm" type="submit">Add</button></form></div>`).join("");
  if(t==="rng"){
   const sc=A.scope||"g",[kind,sid]=sc==="g"?["g",0]:[sc[0],+sc.slice(2)];
   const bFid=kind==="b"?(bodies.find(x=>x.id===sid)||{}).facility_id:kind==="f"?sid:null;
@@ -461,10 +466,11 @@ function vModal(){
 function render(){
  const A=$("#app");let h;
  if(!S.user)h=vAuth();else if(!approved())h=vPending();
- else h=({home:vHome,new:vNew,sum:vSum,trend:vTrend,report:vReport,admin:vAdmin})[S.view]();
+ else h=({home:vHome,new:vNew,sum:vSum,trend:vTrend,report:vReport,admin:vAdmin,chk:vChk,rot:vRot})[S.view]();
  const keep=document.activeElement&&document.activeElement.id;
  A.innerHTML=h+vModal();
  if(S.view==="report"&&S.user&&approved())requestAnimationFrame(fitSheets);
+ if(S.view==="chk")drawSigs();
  if(keep){const e=document.getElementById(keep);if(e&&e.tagName!=="SELECT"&&e.type!=="date"){e.focus();try{const l=e.value.length;e.setSelectionRange(l,l)}catch{}}}
 }
 
@@ -497,10 +503,10 @@ document.addEventListener("click",async e=>{
  if(D.ack!==undefined){S.modal=null;render();return}
  if(D.mode){S.auth={mode:D.mode,err:"",info:"",busy:false};render();return}
  if(D.refresh!==undefined){await boot();return}
- if(D.signout!==undefined){if(outbox.length&&!confirm("Some readings are not synced yet. Sign out anyway?"))return;await sb.auth.signOut();S.user=null;me=null;setLS("me",null);S.view="home";render();return}
+ if(D.signout!==undefined){if((outbox.length||dbox.length)&&!confirm("Some readings are not synced yet. Sign out anyway?"))return;await sb.auth.signOut();S.user=null;me=null;setLS("me",null);S.view="home";render();return}
  if(D.go){
   if(D.go==="new"){if(!S.body){toast("No body of water is set up for this facility.");return}newDraft(S.body)}
-  S.view=D.go;if(["home","sum","trend","report"].includes(D.go))refreshData();if(D.go==="admin"){S.adm.msg="";admLoad()}render();window.scrollTo(0,0);return}
+  S.view=D.go;if(["home","sum","trend","report","chk","rot"].includes(D.go))refreshData();if(D.go==="admin"){S.adm.msg="";admLoad()}render();window.scrollTo(0,0);return}
  if(D.open!==undefined){S.body=+D.open;newDraft(S.body);S.view="new";render();window.scrollTo(0,0);return}
  if(D.edit){const r=allRows().find(x=>x.id===D.edit);if(r){editDraft(r);render();window.scrollTo(0,0)}return}
  if(D.sf!==undefined){S.sf=["All",...SHIFTS.map(s=>s.k)][+D.sf];render();return}
@@ -589,6 +595,227 @@ document.addEventListener("submit",async e=>{
 });
 
 const netErr=e=>/fetch|load failed|network/i.test(e.message||"")?"Cannot reach the database ("+(CFG.SUPABASE_URL||"no URL set")+"). Check your internet connection and that SUPABASE_URL in config.js is exactly https://YOUR-PROJECT.supabase.co":"";
+/* ====================== Checklist + Rotation tabs ====================== */
+const CHK=[
+{id:"A",t:"Entrance, public areas & staff spaces",items:["Entrance, walkways, fountains, signs, fans, and landscaped areas are clean, accessible, and in good condition.","Offices and break rooms are clean and orderly; floors are clean/non-slip; trash is removed; furniture and windows are in good condition.","POS Systems working properly.","Safe Locked, Secured and Petty cash is accounted for; Safe Log up to date.","Department of Health Inspection report posted and visible.","Bulletin boards and emergency phone listings are current; computers, safe, and cameras appear operational/secured as applicable.","Lighting works in deck, facility, and surrounding parking areas; perimeter/fences/gates are intact and secure."]},
+{id:"B",t:"First aid & emergency equipment",items:["AED is readily available and appears ready for use; required backboards and associated equipment are present.","Rescue tubes, shepherd’s crook, life vests, CPR training manikins (if required), and other required rescue equipment are present and serviceable.","First-aid supplies, gauze/bandages, incident report forms, eyewash station/supplies, and emergency contact list are available.","Fire extinguishers are present, accessible, and within inspection requirements; emergency access is unobstructed."]},
+{id:"C",t:"Pool deck, showers, locker rooms & lavatories",items:["Deck and shower areas are clean; walls/deck are free of visible algae; drains are clear; showers function without obvious leaks.","Deck, steps, benches, and floors are stable, non-slip, and free of cracks, broken concrete, tiles, trip hazards, or obstructions.","Furniture, tables, umbrellas, lockers, benches, and signage are in good condition; umbrellas are closed when required.","Electrical outlets have covers; no loose electrical cords or apparent electrical hazards are present on deck.","Locker rooms/restrooms: floors and drains clean; toilets/urinals, mirrors, signs, and fixtures in good condition; supplies stocked; trash emptied."]},
+{id:"D",t:"Pool safety & water systems",items:["Lifeguard stands are stable and equipped; rescue equipment is in position; required safety signs are posted and legible.","Pool ladders, handholds, gutters, lifelines/buoys, tiles, drain covers, and inlet fittings appear secure and undamaged.","Pool water is clear enough to see the deepest area and is free of visible floating debris; pool drains are clear and secured.","Pumps, filters/hair strainers, skimmer baskets/overflow channels, flow meters, gauges, and chemical feeders/controllers appear operational.","Chemical readings (test kit/controller), pH, chlorine, ORP, influent/effluent, flow, temperature, and chemical supply levels are recorded in the required log.","Chemical hoses/fittings are secure; chemical storage and tanks/barrels appear secure; no visible leak, spill, or unsafe condition is present."]},
+{id:"E",t:"Slides, water features & attractions (if present)",items:["Slide/attraction structures, supports, nuts, bolts, and other fasteners show no visible looseness, missing parts, rust, or damage.","Slide surfaces are free of visible cracks, chips, sharp/rough edges, damaged sections, and protruding hardware; joints/connections appear sound.","Head bumpers, netting, guardrails, barriers, stairs, handholds, and access points are present, secure, clean, and non-slip.","Slide entry/exit and runout areas are clear; steps and attraction entrances/exits are free of algae and obstructions.","Water features operate as intended; posted signs are present and readable; river ride tubes are available and in usable condition.","Accessible lift (where provided) appears operational; report defects and restrict use if safety/access is affected.","No obvious water leakage, exposed sharp edges, unsafe openings, or other immediate hazard is visible."]},
+{id:"F",t:"General maintenance, concession & surroundings",items:["Pools are vacuumed as scheduled; lights/fixtures are in good condition; water and deck areas are clean and maintained.","Trees/landscaping are maintained; no hazardous limbs, weeds, standing water, or damaged shade structures create a visible hazard.","Trash containers are emptied and lined; concession area is clean and secured when closed; tables/umbrellas are safely arranged.","No recent storm, flooding, vandalism, or other event appears to have damaged the facility or made an area unsafe."]}];
+const CHK_N=CHK.reduce((s,x)=>s+x.items.length,0);
+const RSHIFTS=["AM","MID-DAY","PM"];
+const rotDefault=()=>{const h=new Date().getHours();return h<11?"AM":h<16?"MID-DAY":"PM"};
+const nowHM=()=>{const n=new Date();return pad(n.getHours())+":"+pad(n.getMinutes())};
+const stamp=()=>{const n=new Date();return mdy(ymd(n))+" · "+t12(nowHM())};
+
+/* ---- storage + sync of daily documents (one row per kind/facility/day/shift) ---- */
+let dcache=LS("docs",{}), dbox=LS("dbox",[]), dFlushing=false, dTimer=null;
+const dK=(k,f,d,s)=>`${k}|${f}|${d}|${s||""}`;
+const getDoc=(k,f,d,s)=>{const key=dK(k,f,d,s);return dbox.find(x=>x.key===key)||dcache[key]||null};
+const getP=(o,p)=>p.split(".").reduce((x,k)=>x==null?undefined:x[k],o);
+function setP(o,p,v){const ks=p.split(".");let x=o;ks.slice(0,-1).forEach(k=>{if(x[k]==null||typeof x[k]!=="object")x[k]={};x=x[k]});if(v===undefined)delete x[ks.at(-1)];else x[ks.at(-1)]=v}
+async function pullDocs(fid,from,to){
+ if(!sb||!navigator.onLine||!S.user||!approved()||!fid)return false;
+ try{const{data,error}=await sb.from("daily_docs").select("*").eq("facility_id",fid).gte("doc_date",from).lte("doc_date",to);
+  if(error){S.docsErr=error.message;return false}
+  S.docsErr="";data.forEach(r=>{const k=dK(r.kind,r.facility_id,r.doc_date,r.shift);dcache[k]={...r,key:k}});
+  const old=addDays(today(),-45);Object.keys(dcache).forEach(k=>{if(dcache[k].doc_date<old)delete dcache[k]});
+  setLS("docs",dcache);return true}catch(e){return false}
+}
+function editDoc(kind,fid,date,shift,fn){
+ const key=dK(kind,fid,date,shift),cur=getDoc(kind,fid,date,shift);
+ const doc=cur?JSON.parse(JSON.stringify(cur)):{key,kind,facility_id:fid,doc_date:date,shift:shift||"",data:{}};
+ fn(doc.data);doc.staff_name=me?.full_name||"";doc.updated_at=new Date().toISOString();
+ dbox=dbox.filter(x=>x.key!==key);dbox.push(doc);setLS("dbox",dbox);
+ clearTimeout(dTimer);dTimer=setTimeout(flushDocs,1200);return doc;
+}
+const idle=()=>{const a=document.activeElement;return !a||!/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)};
+async function flushDocs(){
+ if(!sb||!navigator.onLine||!dbox.length||dFlushing||!approved())return;
+ dFlushing=true;
+ for(const d of [...dbox]){
+  const row={kind:d.kind,facility_id:d.facility_id,doc_date:d.doc_date,shift:d.shift,data:d.data,staff_name:d.staff_name};
+  const{data,error}=await sb.from("daily_docs").upsert(row,{onConflict:"kind,facility_id,doc_date,shift"}).select().single();
+  if(error){S.docsErr=error.message;break}
+  S.docsErr="";
+  const cur=dbox.find(x=>x.key===d.key);if(cur&&cur.updated_at===d.updated_at)dbox=dbox.filter(x=>x.key!==d.key);
+  dcache[d.key]={...data,key:d.key};
+  if(d.kind==="checklist")await notifyFindings(dcache[d.key]);
+ }
+ setLS("dbox",dbox);setLS("docs",dcache);dFlushing=false;
+ if(idle())render();
+}
+async function notifyFindings(doc){
+ const f=doc.data.find||{};
+ for(const k of Object.keys(f)){const x=f[k];if(!x.saved||x.mailed)continue;
+  try{const{error}=await sb.functions.invoke(ALERT_FN,{body:{doc_id:doc.id,finding:k}});
+   if(error)throw new Error(await fnError(error));
+   const at=x.savedAt;
+   editDoc("checklist",doc.facility_id,doc.doc_date,"",D=>{const y=D.find&&D.find[k];if(y&&y.savedAt===at)y.mailed=true});
+  }catch(e){toast("Supervisor email NOT sent: "+e.message)}
+ }
+}
+
+/* ---- Checklist ---- */
+const cdoc=()=>{const C=S.c=S.c||{d:today(),open:{},miss:false};return{C,doc:getDoc("checklist",S.fac,C.d,"")}};
+function cedit(fn){const{C}=cdoc();return editDoc("checklist",S.fac,C.d,"",D=>{D.hdr=D.hdr||{};if(D.hdr.emp==null)D.hdr.emp=me?.full_name||"";if(D.hdr.time==null)D.hdr.time=nowHM();fn(D);if(!D._sub)delete D.submitted;delete D._sub})}
+const inp=(path,label,val,o={})=>`<div class="field"><label for="i_${path.replace(/\./g,"_")}">${label}</label><input id="i_${path.replace(/\./g,"_")}" data-cp="${path}" value="${esc(val??"")}" ${o.type?`type="${o.type}"`:""} ${o.ph?`placeholder="${o.ph}"`:""} ${o.mode?`inputmode="${o.mode}"`:""}></div>`;
+function tri(key,v,miss){return `<div class="tri ${miss?"miss":""}">${["OK","ISSUE","N/A"].map(o=>`<button data-cb="chk.${key}:${o}" class="${v===o?"on t"+o.replace("/",""):""}">${v===o&&o==="OK"?"✓ OK":v===o&&o==="ISSUE"?"⚠ ISSUE":o}</button>`).join("")}</div>`}
+function findForm(key,D){
+ const x=(D.find||{})[key]||{},st=x.mailed?`<div class="okline">✓ Saved · supervisor emailed</div>`:x.saved?`<div class="okline">✓ Saved · email will be sent when online</div>`:"";
+ return `<div class="findbox"><b>${x.saved?"Finding":"⚠ Finding"} ${key.startsWith("m")?"":"· item "+key}</b>
+ ${inp("find."+key+".loc","Location / issue observed",x.loc)}
+ <div class="two"><div class="field"><label for="i_find_${key}_pri">Priority</label><select id="i_find_${key}_pri" data-cp="find.${key}.pri"><option value="">Select…</option>${["High","Medium","Low"].map(p=>`<option ${x.pri===p?"selected":""}>${p}</option>`).join("")}</select></div>${inp("find."+key+".wo","W/O #",x.wo)}</div>
+ ${inp("find."+key+".act","Action taken / area restricted",x.act)}
+ ${inp("find."+key+".sup","Supervisor notified / time",x.sup)}
+ ${st}<button class="btn sm" data-cfs="${key}">${x.saved?"Update &amp; notify again":"Save finding &amp; notify supervisor"}</button></div>`;
+}
+function vChk(){
+ const{C,doc}=cdoc(),D=doc?doc.data:{},H=D.hdr||{},chk=D.chk||{},clo=D.clo||{},sig=D.sig||{},fnd=D.find||{};
+ const ans=CHK.reduce((n,s)=>n+s.items.filter((_,i)=>chk[s.id+i]).length,0),iss=Object.values(chk).filter(v=>v==="ISSUE").length;
+ const fac=facilities.find(f=>f.id===S.fac)||{};
+ const secs=CHK.map(s=>{
+  const n=s.items.filter((_,i)=>chk[s.id+i]).length,is=s.items.filter((_,i)=>chk[s.id+i]==="ISSUE").length,open=C.open[s.id],done=n===s.items.length;
+  const items=open?`<div class="mk"><button class="btn sec sm" data-cmark="${s.id}:OK">Mark all OK</button><button class="btn sec sm" data-cmark="${s.id}:N/A">Mark all N/A</button></div>`+s.items.map((t,i)=>{const k=s.id+i,v=chk[k];return `<div class="citem"><div>${esc(t)}</div>${tri(k,v,C.miss&&!v)}${v==="ISSUE"?findForm(k,D):""}</div>`}).join(""):"";
+  return `<div class="card csec"><button class="chead" data-csec="${s.id}" aria-expanded="${!!open}"><span>${s.id}. ${esc(s.t)}</span>${is?`<span class="badge">⚠ ${is}</span>`:""}<span class="cnt ${done?"ok":""}">${done?"✓ ":""}${n}/${s.items.length}</span><span class="chev ${open?"o":""}">›</span></button>${items}</div>`}).join("");
+ const keys=Object.keys(fnd).filter(k=>fnd[k].loc||fnd[k].act);
+ const manual=Object.keys(fnd).filter(k=>k[0]==="m");
+ const G=`<div class="card"><b>G. Findings &amp; action taken</b><div class="muted">Items marked ISSUE are added here automatically.</div>${keys.length?keys.map((k,i)=>{const x=fnd[k];return `<div class="frow"><div><b>#${i+1}</b> ${esc(x.loc||"")}<span class="pill ${x.pri==="High"?"bad":x.pri==="Medium"?"pend":""}">${esc(x.pri||"")}</span></div><div class="muted">${esc(x.act||"")}</div><div class="muted">W/O ${esc(x.wo||"—")} · ${esc(x.sup||"—")} · ${x.mailed?"✓ emailed":x.saved?"saved":"not saved"}</div></div>`}).join(""):`<div class="muted" style="margin-top:8px">No findings.</div>`}${manual.map(k=>findForm(k,D)).join("")}<button class="btn sec" data-cadd>＋ Add another finding</button></div>`;
+ const yn=(path,opts)=>`<div class="seg">${opts.map(o=>`<button data-cb="${path}:${o}" class="${getP(D,path)===o?"on":""}">${o}</button>`).join("")}</div>`;
+ const H2=`<div class="card"><b>H. Closure / escalation</b>
+ <div class="q">Any pool, attraction or area restricted/closed?${yn("clo.closed",["No","Yes"])}</div>${inp("clo.area","Area restricted / closed",clo.area)}
+ <div class="q">Barriers/signs placed where needed?${yn("clo.barriers",["N/A","Yes","No"])}</div>
+ <div class="q">Park Manager/supervisor notified?${yn("clo.notified",["Yes","No"])}</div>${inp("clo.wo","Work order / incident report #",clo.wo)}
+ <div class="q">Unresolved issue remains?${yn("clo.unres",["No","Yes"])}</div>
+ ${clo.unres==="Yes"?`<div class="err">Keep the affected area closed/restricted and follow up. A work order alone does not make equipment safe.</div>`:""}</div>`;
+ const pad2=(k,l,who)=>`<div class="sigbox"><b>${l}</b>${inp("sig."+k+"n","Printed name",sig[k+"n"])}<div class="lbl">Signature</div><canvas class="sigpad" data-sigk="${k}" width="640" height="200" aria-label="Signature pad"></canvas><div class="sigrow"><button class="btn sec sm" data-csigc="${k}">Clear</button><span class="muted">${sig[k+"t"]?esc(sig[k+"t"]):"Sign with your finger"}</span></div></div>`;
+ const I=`<div class="card"><b>I. Certification &amp; two signatures</b><div class="muted">By signing, each employee confirms the role performed and that entries are accurate to the best of their knowledge. The second signature is a check/review and does not replace required specialist inspections or chemical logs.</div>${pad2("e1","Employee 1 — Inspector")}${pad2("e2","Employee 2 — Second check / review")}</div>`;
+ const sub=D.submitted?`<div class="notice ok">✓ Submitted by ${esc(D.submitted.by)} · ${esc(D.submitted.at)}. Any change requires submitting again.</div>`:"";
+ return header("Safety checklist",esc(facName(S.fac)))+`<main>
+ ${S.docsErr?`<div class="err">Cannot sync the checklist: ${esc(S.docsErr)} (run the latest SQL migration in Supabase).</div>`:""}
+ <div class="card">${facSel()}<div class="field"><label for="cdate">Date</label><input type="date" id="cdate" value="${C.d}" max="${today()}"></div>
+ <div class="two">${inp("hdr.time","Inspection time",H.time??nowHM(),{type:"time"})}${inp("hdr.weather","Weather / conditions",H.weather)}</div>
+ <div class="two">${inp("hdr.emp","Employee name",H.emp??me?.full_name??"")}${inp("hdr.mgr","Supervisor / manager",H.mgr)}</div>
+ ${fac.supervisor_email?`<div class="muted">Incident emails go to ${esc(fac.supervisor_email)}</div>`:`<div class="muted">No supervisor email set for this facility (Admin › Facilities). Incident emails go to the alert list.</div>`}</div>
+ ${sub}
+ <div class="muted"><b>OK</b> = no visible concern · <b>ISSUE</b> = concern found · <b>N/A</b> = not present/not applicable. Do not repair equipment unless authorized. If a serious or uncertain hazard is found, prevent access and notify the Park Manager/supervisor immediately.</div>
+ <div class="card"><div class="prog"><b>${ans} of ${CHK_N} items answered</b>${iss?`<span class="bad">⚠ ${iss} issue${iss>1?"s":""}</span>`:""}</div><div class="bar"><i style="width:${Math.round(ans/CHK_N*100)}%"></i></div></div>
+ ${secs}${G}${H2}${I}
+ <button class="btn" data-csub>Submit checklist</button>
+ <div class="muted">SAFETY REMINDER: if a condition may cause serious injury, prevent access and notify the supervisor immediately. Do not attempt unauthorized repairs.</div></main>`+nav("chk");
+}
+function drawSigs(){
+ const D=(cdoc().doc||{}).data||{};
+ document.querySelectorAll("canvas.sigpad").forEach(cv=>{const u=(D.sig||{})[cv.dataset.sigk];if(!u)return;const im=new Image();im.onload=()=>cv.getContext("2d").drawImage(im,0,0,cv.width,cv.height);im.src=u});
+}
+function submitChecklist(){
+ const{C,doc}=cdoc(),D=doc?doc.data:{},chk=D.chk||{},fnd=D.find||{};
+ const miss=[];CHK.forEach(s=>s.items.forEach((_,i)=>{if(!chk[s.id+i])miss.push(s.id)}));
+ if(miss.length){C.miss=true;[...new Set(miss)].forEach(id=>C.open[id]=true);toast(`${miss.length} item${miss.length>1?"s":""} still unanswered.`);render();return}
+ const bad=Object.keys(chk).filter(k=>chk[k]==="ISSUE"&&!(fnd[k]&&fnd[k].saved));
+ if(bad.length){const id=bad[0][0];C.open[id]=true;toast(`Save the finding for item ${bad[0]} first.`);render();return}
+ const s=D.sig||{};
+ if(!(D.hdr&&D.hdr.emp)||!s.e1n||!s.e1){toast("Employee 1 needs a printed name and signature.");return}
+ cedit(d=>{d._sub=1;d.submitted={by:me?.full_name||"",at:stamp()}});C.miss=false;toast("Checklist submitted");render();flushDocs();
+}
+
+/* ---- Rotation ---- */
+const rdoc=()=>{const R=S.r=S.r||{d:today(),shift:rotDefault()};return{R,doc:getDoc("rotation",S.fac,R.d,R.shift)}};
+function redit(fn){const{R}=rdoc();return editDoc("rotation",S.fac,R.d,R.shift,fn)}
+const LGST={on:["On duty","on"],late:["Late","late"],no:["No show","no"]};
+function rsel(path,val,names,label){
+ const opts=[...new Set([...names,...(val?[val]:[])])];
+ return `<div class="slot"><label for="i_${path.replace(/\./g,"_")}">${label}</label><select id="i_${path.replace(/\./g,"_")}" data-cp="${path}"><option value="">Assign…</option>${opts.map(n=>`<option ${n===val?"selected":""}>${esc(n)}</option>`).join("")}</select></div>`;
+}
+function rotRemain(D,fac){
+ const iv=D.interval||fac.rotation_min||20;if(!D.lastRot)return{txt:"Not started",due:false,iv};
+ const ms=new Date(D.lastRot).getTime()+iv*60000-Date.now(),a=Math.abs(Math.round(ms/1000));
+ return{txt:(ms<0?"Due ":"")+pad(Math.floor(a/60))+":"+pad(a%60),due:ms<0,iv};
+}
+function vRot(){
+ const{R,doc}=rdoc(),D=doc?doc.data:{},fac=facilities.find(f=>f.id===S.fac)||{},lg=D.lg||{},rr=rotRemain(D,fac);
+ const names=Object.values(lg).filter(x=>x&&x.n&&x.s!=="no").map(x=>x.n.trim()).filter(Boolean);
+ const rows=[...Array(8)].map((_,i)=>{const x=lg[i]||{},st=LGST[x.s];return `<div class="lgrow"><span class="num">${i+1}</span><input data-cp="lg.${i}.n" id="i_lg_${i}_n" aria-label="Lifeguard ${i+1} name" placeholder="Lifeguard name" value="${esc(x.n||"")}"><button class="st ${st?st[1]:""}" data-ccy="lg.${i}.s">${st?st[0]:"Status"}</button></div>`}).join("");
+ const slots=(prefix,n,label)=>[...Array(n)].map((_,i)=>rsel(`${prefix}.${i+1}`,(D[prefix]||{})[i+1],names,`${label} ${i+1}`)).join("");
+ return header("Lifeguard rotation",esc(facName(S.fac)))+`<main>
+ ${S.docsErr?`<div class="err">Cannot sync the rotation sheet: ${esc(S.docsErr)} (run the latest SQL migration in Supabase).</div>`:""}
+ <div class="card">${facSel()}<div class="field"><label for="rdate">Date</label><input type="date" id="rdate" value="${R.d}" max="${today()}"></div>${inp("sup","Supervisor",D.sup??"")}</div>
+ ${seg(RSHIFTS,RSHIFTS.indexOf(R.shift),"rsh")}
+ <div class="card timer ${rr.due?"due":""}"><div class="two"><div><div class="muted">${rr.due?"Rotation due":"Next rotation in"}</div><div class="big" id="rcount" data-last="${D.lastRot||""}" data-iv="${rr.iv}">${rr.txt}</div></div>
+ <div class="field"><label for="i_interval">Interval (minutes)</label><select id="i_interval" data-cp="interval" data-num="1">${[15,20,25,30].map(m=>`<option ${m===rr.iv?"selected":""}>${m}</option>`).join("")}</select></div></div>
+ <div class="muted">${esc(fac.name||"")} default: ${fac.rotation_min||20} min. Usually 15–30 min depending on how many lifeguards are rotating.</div>
+ <button class="btn" data-rrot>Rotate now</button></div>
+ <div class="card"><b>Lifeguard staff / attendance</b>${rows}${inp("late","Late / no show notes",D.late)}</div>
+ <div class="card"><b>Lifeguard stands</b><div class="muted">Only lifeguards who are not “No show” are offered.</div>${slots("stands",8,"Stand")}</div>
+ <div class="card"><b>Deck supervisors</b>${slots("deck",4,"Deck")}</div>
+ <div class="card"><b>Standing position</b>${slots("standing",2,"Standing")}</div>
+ <div class="card"><b>Break rotation / coverage</b>${slots("brk",4,"Break")}</div>
+ <div class="card"><b>Rotation log</b>${(D.log||[]).length?[...D.log].reverse().map(l=>`<div class="frow"><b>${esc(l.t)}</b> ${esc(l.x)}</div>`).join(""):`<div class="muted">Tap “Rotate now” each time you rotate; the time is saved here.</div>`}</div>
+ <div class="card"><div class="field"><label for="i_notes">Rotation / safety notes</label><textarea id="i_notes" data-cp="notes" rows="3">${esc(D.notes||"")}</textarea></div></div>
+ <div class="muted" role="status">${dbox.some(x=>x.kind==="rotation")?"◐ Saving…":"● Saved"}</div></main>`+nav("rot");
+}
+setInterval(()=>{const el=document.getElementById("rcount");if(!el||!el.dataset.last)return;const fac=facilities.find(f=>f.id===S.fac)||{};
+ const r=rotRemain({lastRot:el.dataset.last,interval:+el.dataset.iv},fac);el.textContent=r.txt;el.parentElement.parentElement.parentElement.classList.toggle("due",r.due)},1000);
+
+/* ---- Summary status + admin settings ---- */
+function dayStatusHTML(date){
+ const c=getDoc("checklist",S.fac,date,""),D=c?c.data:null;
+ const n=D?CHK.reduce((a,s)=>a+s.items.filter((_,i)=>(D.chk||{})[s.id+i]).length,0):0,iss=D?Object.values(D.chk||{}).filter(v=>v==="ISSUE").length:0;
+ const cs=D&&D.submitted?`<span class="pill ok">Submitted · ${esc(D.submitted.by)}</span>`:D?`<span class="pill pend">In progress ${n}/${CHK_N}</span>`:`<span class="pill">Not started</span>`;
+ const rs=RSHIFTS.map(s=>{const r=getDoc("rotation",S.fac,date,s);const k=r&&r.data.log?r.data.log.length:0;return `<span class="pill ${r?"ok":""}">${s}${r?` · ${k}`:""}</span>`}).join(" ");
+ return `<div class="card"><div><b>Checklist</b> ${cs}${iss?` <span class="badge">⚠ ${iss}</span>`:""} <button class="lnk" data-go="chk">Open</button></div><div style="margin-top:8px"><b>Rotation</b> ${rs} <button class="lnk" data-go="rot">Open</button></div></div>`;
+}
+const facSettingsHTML=f=>`<div class="rng" style="margin-top:10px"><span class="muted">Default rotation interval (min) and supervisor email for incident alerts</span><input inputmode="numeric" id="frm_${f.id}" value="${f.rotation_min||20}" aria-label="Rotation minutes"><input type="email" id="fse_${f.id}" placeholder="supervisor@miamigov.com" value="${esc(f.supervisor_email||"")}" aria-label="Supervisor email"><button class="btn sec sm" data-fsave="${f.id}">Save</button></div>`;
+
+/* ---- events ---- */
+const cycle={"":"on",on:"late",late:"no",no:""};
+document.addEventListener("click",async e=>{
+ const b=e.target.closest("button");if(!b)return;const D=b.dataset;
+ if(D.csec){const{C}=cdoc();C.open[D.csec]=!C.open[D.csec];render();return}
+ if(D.cb){const i=D.cb.lastIndexOf(":"),path=D.cb.slice(0,i),val=D.cb.slice(i+1);
+  cedit(d=>{setP(d,path,getP(d,path)===val?undefined:val)});
+  if(path.startsWith("chk.")&&val==="ISSUE"){const{C}=cdoc();C.open[path.split(".")[1][0]]=true}
+  render();return}
+ if(D.cmark){const[id,v]=D.cmark.split(":"),s=CHK.find(x=>x.id===id);cedit(d=>{d.chk=d.chk||{};s.items.forEach((_,i)=>{d.chk[id+i]=v})});render();return}
+ if(D.cadd!==undefined){cedit(d=>{d.find=d.find||{};let n=1;while(d.find["m"+n])n++;d.find["m"+n]={}});render();return}
+ if(D.cfs){const k=D.cfs,{doc}=cdoc(),x=((doc&&doc.data.find)||{})[k]||{};
+  if(!x.loc||!x.pri||!x.act){toast("Enter location, priority and action taken first.");return}
+  cedit(d=>{const y=d.find[k];y.saved=true;y.mailed=false;y.savedAt=new Date().toISOString();y.sup=y.sup||""});
+  toast(navigator.onLine?"Finding saved — emailing supervisor…":"Finding saved — email will be sent when online");render();flushDocs();return}
+ if(D.csub!==undefined){submitChecklist();return}
+ if(D.csigc){cedit(d=>{setP(d,"sig."+D.csigc,undefined);setP(d,"sig."+D.csigc+"t",undefined)});render();return}
+ if(D.rsh!==undefined){S.r=S.r||{d:today()};S.r.shift=RSHIFTS[+D.rsh];render();return}
+ if(D.ccy){const cur=getP((rdoc().doc||{data:{}}).data,D.ccy)||"";redit(d=>{setP(d,D.ccy,cycle[cur]||undefined)});render();return}
+ if(D.rrot!==undefined){const now=new Date();redit(d=>{d.lastRot=now.toISOString();d.log=d.log||[];d.log.push({t:t12(nowHM()),x:"Rotated all stands"})});toast("Rotation recorded");render();return}
+ if(D.fsave){const id=+D.fsave,rm=parseInt($("#frm_"+id).value,10),se=$("#fse_"+id).value.trim();
+  if(!(rm>=5&&rm<=60)){toast("Interval must be between 5 and 60 minutes.");return}
+  const{error}=await sb.from("facilities").update({rotation_min:rm,supervisor_email:se||null}).eq("id",id);
+  S.adm.msg=error?error.message+" (run the latest SQL migration)":"Facility settings saved.";await pullConfig();render();return}
+},true);
+document.addEventListener("input",e=>{
+ const el=e.target,p=el.dataset&&el.dataset.cp;if(!p)return;
+ const val=el.dataset.num?+el.value:el.value;
+ if(S.view==="chk"){
+  const m=p.match(/^find\.(\w+)\./);
+  cedit(d=>{setP(d,p,val);if(m&&d.find[m[1]]&&d.find[m[1]].saved){d.find[m[1]].saved=false;d.find[m[1]].mailed=false}});
+  if(m&&el.tagName==="SELECT")render();
+ }else if(S.view==="rot"){redit(d=>setP(d,p,val));if(el.tagName==="SELECT")render()}
+});
+document.addEventListener("change",async e=>{
+ const id=e.target.id;
+ if(id==="cdate"){const v=e.target.value;if(v&&v<=today()){S.c.d=v;render();await pullDocs(S.fac,v,v);render()}}
+ if(id==="rdate"){const v=e.target.value;if(v&&v<=today()){S.r.d=v;render();await pullDocs(S.fac,v,v);render()}}
+});
+/* signature pads */
+(function(){let cv=null,dr=false;
+ const pos=(e,c)=>{const r=c.getBoundingClientRect();return[(e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height]};
+ document.addEventListener("pointerdown",e=>{const c=e.target.closest&&e.target.closest("canvas.sigpad");if(!c)return;cv=c;dr=true;c.setPointerCapture(e.pointerId);const x=c.getContext("2d");x.lineWidth=4;x.lineCap="round";x.strokeStyle="#0B2A3A";x.beginPath();const[a,b]=pos(e,c);x.moveTo(a,b);x.lineTo(a+.1,b+.1);x.stroke();e.preventDefault()});
+ document.addEventListener("pointermove",e=>{if(!dr)return;const x=cv.getContext("2d"),[a,b]=pos(e,cv);x.lineTo(a,b);x.stroke()});
+ const end=()=>{if(!dr)return;dr=false;const k=cv.dataset.sigk,u=cv.toDataURL("image/png");cedit(d=>{setP(d,"sig."+k,u);setP(d,"sig."+k+"t",stamp())});const t=cv.parentElement.querySelector(".sigrow .muted");if(t)t.textContent=stamp();cv=null};
+ document.addEventListener("pointerup",end);document.addEventListener("pointercancel",end);
+})();
+
 /* ---------- start ---------- */
 (async function init(){
  if(sb){
