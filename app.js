@@ -24,7 +24,7 @@ const SHEET_LABELS={cl:"Chlorine — Test Kit",phk:"pH — Test Kit",phc:"pH —
 /* ---------- storage ---------- */
 const LS=(k,d)=>{try{const v=JSON.parse(localStorage.getItem("acr_"+k));return v==null?d:v}catch{return d}};
 const setLS=(k,v)=>{try{localStorage.setItem("acr_"+k,JSON.stringify(v))}catch{}};
-let ovr=LS("ovr",[]),params=LS("params",DEFAULT_PARAMS), facilities=LS("facilities",[]), bodies=LS("bodies",[]);
+let roster=LS("roster",[]),ovr=LS("ovr",[]),params=LS("params",DEFAULT_PARAMS), facilities=LS("facilities",[]), bodies=LS("bodies",[]);
 let me=LS("me",null), cache=LS("cache",{}), outbox=LS("outbox",[]);
 const sb=(CFG.SUPABASE_URL&&CFG.SUPABASE_ANON_KEY&&window.supabase)?supabase.createClient(CFG.SUPABASE_URL,CFG.SUPABASE_ANON_KEY):null;
 
@@ -78,7 +78,7 @@ const isPending=r=>outbox.some(o=>o.id===r.id);
 
 /* ---------- state ---------- */
 let S={sf:"All",sb:"all",view:"home",date:today(),fac:LS("fac",null),body:null,step:1,draft:null,modal:null,user:null,online:navigator.onLine,
- auth:{mode:"login",err:"",info:"",busy:false},trend:{body:null,key:"phk",end:today()},missing:[],adm:{tab:"users",users:[],recips:[],msg:""}};
+ auth:{mode:"login",err:"",info:"",busy:false},trend:{body:null,key:"phk",end:today()},missing:[],adm:{tab:"users",users:[],recips:[],staff:[],log:[],msg:""}};
 
 /* ---------- sync ---------- */
 async function pull(fid,from,to){
@@ -97,6 +97,7 @@ async function pullConfig(){
   const a=await sb.from("parameters").select("*").order("sort"); if(!a.error&&a.data.length){params=a.data;setLS("params",params)}
   const f=await sb.from("facilities").select("*").order("name"); if(!f.error){facilities=f.data;setLS("facilities",facilities)}
   const b=await sb.from("bodies").select("*").order("sort"); if(!b.error){bodies=b.data;setLS("bodies",bodies)}
+  const st=await sb.from("staff").select("id,first_name,last_name,position,facility_id"); if(!st.error){roster=st.data;setLS("roster",roster)}
   const o=await sb.from("range_overrides").select("*"); if(!o.error){ovr=o.data;setLS("ovr",ovr)}
  }catch(e){}
  if(!facilities.find(f=>f.id===S.fac))S.fac=facilities[0]?.id??null;
@@ -104,11 +105,13 @@ async function pullConfig(){
  const bs=bodiesOf(S.fac);if(!bs.find(b=>b.id===S.body))S.body=bs[0]?.id??null;
 }
 async function fnError(error){let m=error.message||"error";try{const j=await error.context.json();m=j.error||j.message||m}catch{}return m}
+async function logAlert(kind,ok,detail,fid){try{await sb.from("alert_log").insert({kind,ok,detail:String(detail||"").slice(0,300),facility_id:fid||null})}catch(e){}}
 async function notifyAlert(r){
  if(!rowAlerts(r).length)return;
- try{const{error}=await sb.functions.invoke(ALERT_FN,{body:{reading_id:r.id}});
-  if(error)toast("Alert email NOT sent: "+await fnError(error))}
- catch(e){toast("Alert email NOT sent: "+e.message)}
+ try{const{data,error}=await sb.functions.invoke(ALERT_FN,{body:{reading_id:r.id}});
+  if(error){const m=await fnError(error);toast("Alert email NOT sent: "+m);logAlert("reading",false,m,r.facility_id)}
+  else logAlert("reading",true,(data&&data.message)||"ok",r.facility_id)}
+ catch(e){toast("Alert email NOT sent: "+e.message);logAlert("reading",false,e.message,r.facility_id)}
 }
 async function refreshData(){
  if(!sb||!S.user||!approved()||!S.fac)return;
@@ -439,12 +442,14 @@ async function admLoad(){
  if(!sb||!isAdmin())return;
  const u=await sb.from("profiles").select("*").order("created_at");if(!u.error)S.adm.users=u.data;
  const r=await sb.from("alert_recipients").select("*").order("email");if(!r.error)S.adm.recips=r.data;
+ try{const st=await sb.rpc("admin_staff");if(!st.error){S.adm.staff=st.data;S.adm.staffErr=""}else S.adm.staffErr=st.error.message}catch(e){}
+ try{const lg=await sb.from("alert_log").select("*").order("created_at",{ascending:false}).limit(15);if(!lg.error)S.adm.log=lg.data}catch(e){}
  render();
 }
 function vAdmin(){
  if(!isAdmin())return vHome();
  const A=S.adm,t=A.tab;
- const tabs=`<div class="tabs2" role="tablist">${[["users","Users"],["fac","Facilities"],["rng","Ranges"],["mail","Alert emails"]].map(([k,l])=>`<button data-atab="${k}" class="${t===k?"on":""}">${l}</button>`).join("")}</div>`;
+ const tabs=`<div class="tabs2" role="tablist">${[["users","Users"],["staff","Staff"],["fac","Facilities"],["rng","Ranges"],["mail","Alert emails"]].map(([k,l])=>`<button data-atab="${k}" class="${t===k?"on":""}">${l}</button>`).join("")}</div>`;
  let b="";
  if(t==="users")b=A.users.map(u=>`<div class="card"><b>${esc(u.full_name||"(no name)")}</b> <span class="pill ${u.status==="approved"?"ok":u.status==="pending"?"pend":"bad"}">${u.status}</span> ${u.role==="admin"?`<span class="pill">admin</span>`:""}<div class="muted">${esc(u.email)} · ${esc(u.initials||"")}</div><div class="row" style="margin-top:8px;flex-wrap:wrap">${u.status!=="approved"?`<button class="btn sm" data-adm="approve" data-id="${u.id}">Approve</button>`:""}${u.status==="approved"&&u.id!==me.id?`<button class="btn sec sm" data-adm="disable" data-id="${u.id}">Disable</button>`:""}${u.id!==me.id&&u.status==="approved"?`<button class="btn sec sm" data-adm="${u.role==="admin"?"mkstaff":"mkadmin"}" data-id="${u.id}">${u.role==="admin"?"Make staff":"Make admin"}</button>`:""}</div></div>`).join("")||`<div class="muted">No users yet.</div>`;
  if(t==="fac")b=`<form class="card inline" data-form="addfac"><input id="nf" placeholder="New facility name" required aria-label="New facility name"><button class="btn sm" type="submit">Add</button></form>`+facilities.map(f=>`<div class="card"><b>${esc(f.name)}</b>${facSettingsHTML(f)}${allBodiesOf(f.id).map((x,i,arr)=>`<div style="margin-top:10px;border-top:1px solid #EEF3F5;padding-top:10px"><div class="muted">Body of water ${i+1}${x.active===false?` <span class="pill pend">archived</span>`:""}</div><div class="inline"><input id="bn_${x.id}" value="${esc(x.name)}" aria-label="Name of body of water ${i+1}"><button class="btn sec sm" data-bsave="${x.id}">Save</button></div><div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="btn sec sm" data-bmove="${x.id}" data-dir="-1" ${i===0?"disabled":""} aria-label="Move up">↑</button><button class="btn sec sm" data-bmove="${x.id}" data-dir="1" ${i===arr.length-1?"disabled":""} aria-label="Move down">↓</button><button class="btn sec sm" data-barch="${x.id}" data-val="${x.active===false?1:0}">${x.active===false?"Restore":"Archive"}</button><button class="btn sec sm" style="color:var(--bad);border-color:var(--bad)" data-bdel="${x.id}">Delete</button></div></div>`).join("")||`<div class="muted">No bodies of water yet.</div>`}<form class="inline" style="margin-top:8px" data-form="addbody" data-fid="${f.id}"><input placeholder="New body of water" required aria-label="New body of water for ${esc(f.name)}"><button class="btn sm" type="submit">Add</button></form></div>`).join("");
@@ -456,7 +461,8 @@ function vAdmin(){
   b=`<div class="card"><div class="field"><label for="rscope">Apply ranges to</label><select id="rscope">${opts.replace('<option value="g">','<option value="g" '+(sc==="g"?"selected":"")+'>')}</select></div><div class="muted">${kind==="g"?"Default ranges, used wherever no specific range is set. Leave a field empty for no limit.":"Specific ranges override the default. Body-of-water ranges override facility ranges. “Use default” removes the override."}</div>
   ${params.filter(p=>p.kind==="number").map(p=>{const o=here(p),src=o||(kind==="g"?p:null),mn=src?.min_val??"",mx=src?.max_val??"";return `<div class="rng"><span>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}${o?` <span class="pill">custom</span>`:""}</span><input inputmode="decimal" id="rmin_${p.key}" value="${mn}" placeholder="${kind==="g"?"min":"default "+(p.min_val??"–")}" aria-label="${esc(p.label)} minimum"><input inputmode="decimal" id="rmax_${p.key}" value="${mx}" placeholder="${kind==="g"?"max":"default "+(p.max_val??"–")}" aria-label="${esc(p.label)} maximum"><button class="btn sec sm" data-rsave="${p.key}">Save</button>${o?`<button class="btn sec sm" data-rreset="${o.id}">Use default</button>`:""}</div>`}).join("")}</div>`;
  }
- if(t==="mail")b=`<div class="card"><div class="muted">These addresses receive an email whenever a reading is out of range.</div>${A.recips.map(r=>`<div class="sample"><div class="g">${esc(r.email)}</div><button class="btn sec sm" data-rdel="${esc(r.email)}">Remove</button></div>`).join("")}<button class="btn sec sm" style="margin-top:10px" data-mailtest>Send test email</button><form class="inline" style="margin-top:8px" data-form="addmail"><input type="email" id="ne" placeholder="supervisor@example.com" required aria-label="Email address"><button class="btn sm" type="submit">Add</button></form></div>`;
+ if(t==="staff")b=staffTabHTML(A);
+ if(t==="mail")b=`<div class="card"><div class="muted">These addresses receive an email whenever a reading is out of range.</div>${A.recips.map(r=>`<div class="sample"><div class="g">${esc(r.email)}</div><button class="btn sec sm" data-rdel="${esc(r.email)}">Remove</button></div>`).join("")}<button class="btn sec sm" style="margin-top:10px" data-mailtest>Send test email</button><form class="inline" style="margin-top:8px" data-form="addmail"><input type="email" id="ne" placeholder="supervisor@example.com" required aria-label="Email address"><button class="btn sm" type="submit">Add</button></form></div>${alertLogHTML(A)}`;
  return header("Admin",esc(me.full_name||""),"home")+`<main>${tabs}${A.msg?`<div class="notice" role="status">${esc(A.msg)}</div>`:""}${b}</main>`;
 }
 function vModal(){
@@ -649,11 +655,12 @@ async function flushDocs(){
 async function notifyFindings(doc){
  const f=doc.data.find||{};
  for(const k of Object.keys(f)){const x=f[k];if(!x.saved||x.mailed)continue;
-  try{const{error}=await sb.functions.invoke(ALERT_FN,{body:{doc_id:doc.id,finding:k}});
+  try{const{data,error}=await sb.functions.invoke(ALERT_FN,{body:{doc_id:doc.id,finding:k}});
    if(error)throw new Error(await fnError(error));
+   logAlert("incident",true,(data&&data.message)||"ok",doc.facility_id);
    const at=x.savedAt;
    editDoc("checklist",doc.facility_id,doc.doc_date,"",D=>{const y=D.find&&D.find[k];if(y&&y.savedAt===at)y.mailed=true});
-  }catch(e){toast("Supervisor email NOT sent: "+e.message)}
+  }catch(e){toast("Supervisor email NOT sent: "+e.message);logAlert("incident",false,e.message,doc.facility_id)}
  }
 }
 
@@ -736,7 +743,12 @@ function rotRemain(D,fac){
 function vRot(){
  const{R,doc}=rdoc(),D=doc?doc.data:{},fac=facilities.find(f=>f.id===S.fac)||{},lg=D.lg||{},rr=rotRemain(D,fac);
  const names=Object.values(lg).filter(x=>x&&x.n&&x.s!=="no").map(x=>x.n.trim()).filter(Boolean);
- const rows=[...Array(8)].map((_,i)=>{const x=lg[i]||{},st=LGST[x.s];return `<div class="lgrow"><span class="num">${i+1}</span><input data-cp="lg.${i}.n" id="i_lg_${i}_n" aria-label="Lifeguard ${i+1} name" placeholder="Lifeguard name" value="${esc(x.n||"")}"><button class="st ${st?st[1]:""}" data-ccy="lg.${i}.s">${st?st[0]:"Status"}</button></div>`}).join("");
+ const ro=roster.filter(x=>x.facility_id===S.fac).sort((p,q)=>(p.last_name+p.first_name).localeCompare(q.last_name+q.first_name)).map(x=>`${stName(x)} (${x.position})`);
+ const rows=[...Array(8)].map((_,i)=>{const x=lg[i]||{},st=LGST[x.s];
+  const used=new Set(Object.entries(lg).filter(([k,y])=>+k!==i&&y&&y.n).map(([k,y])=>y.n));
+  const opts=[...new Set([...ro.filter(n=>!used.has(n)),...(x.n?[x.n]:[])])];
+  const ctl=ro.length?`<select data-cp="lg.${i}.n" id="i_lg_${i}_n" aria-label="Staff member ${i+1}"><option value="">Select staff…</option>${opts.map(n=>`<option ${n===x.n?"selected":""}>${esc(n)}</option>`).join("")}</select>`:`<input data-cp="lg.${i}.n" id="i_lg_${i}_n" aria-label="Lifeguard ${i+1} name" placeholder="Name" value="${esc(x.n||"")}">`;
+  return `<div class="lgrow"><span class="num">${i+1}</span>${ctl}<button class="st ${st?st[1]:""}" data-ccy="lg.${i}.s">${st?st[0]:"Status"}</button></div>`}).join("");
  const slots=(prefix,n,label)=>[...Array(n)].map((_,i)=>rsel(`${prefix}.${i+1}`,(D[prefix]||{})[i+1],names,`${label} ${i+1}`)).join("");
  return header("Lifeguard rotation",esc(facName(S.fac)))+`<main>
  ${S.docsErr?`<div class="err">Cannot sync the rotation sheet: ${esc(S.docsErr)} (run the latest SQL migration in Supabase).</div>`:""}
@@ -746,7 +758,7 @@ function vRot(){
  <div class="field"><label for="i_interval">Interval (minutes)</label><select id="i_interval" data-cp="interval" data-num="1">${[15,20,25,30].map(m=>`<option ${m===rr.iv?"selected":""}>${m}</option>`).join("")}</select></div></div>
  <div class="muted">${esc(fac.name||"")} default: ${fac.rotation_min||20} min. Usually 15–30 min depending on how many lifeguards are rotating.</div>
  <button class="btn" data-rrot>Rotate now</button></div>
- <div class="card"><b>Lifeguard staff / attendance</b>${rows}${inp("late","Late / no show notes",D.late)}</div>
+ <div class="card"><b>Staff / attendance</b>${ro.length?`<div class="muted">Staff assigned to ${esc(facName(S.fac))}. Manage the list in Admin › Staff.</div>`:`<div class="muted">No staff assigned to this facility yet (Admin › Staff). You can type names for now.</div>`}${rows}${inp("late","Late / no show notes",D.late)}</div>
  <div class="card"><b>Lifeguard stands</b><div class="muted">Only lifeguards who are not “No show” are offered.</div>${slots("stands",8,"Stand")}</div>
  <div class="card"><b>Deck supervisors</b>${slots("deck",4,"Deck")}</div>
  <div class="card"><b>Standing position</b>${slots("standing",2,"Standing")}</div>
@@ -768,6 +780,28 @@ function dayStatusHTML(date){
 }
 const facSettingsHTML=f=>`<div class="rng" style="margin-top:10px"><span class="muted">Default rotation interval (min) and supervisor email for incident alerts</span><input inputmode="numeric" id="frm_${f.id}" value="${f.rotation_min||20}" aria-label="Rotation minutes"><input type="email" id="fse_${f.id}" placeholder="supervisor@miamigov.com" value="${esc(f.supervisor_email||"")}" aria-label="Supervisor email"><button class="btn sec sm" data-fsave="${f.id}">Save</button></div>`;
 
+
+/* ---- Staff roster (admin) + alert log ---- */
+const POS=["LG","WSI","HG","SP","MG"];
+const stName=x=>`${x.first_name} ${x.last_name}`;
+function staffTabHTML(A){
+ const ed=A.sedit?(A.staff||[]).find(x=>x.id===A.sedit):null,f=ed||{},flt=A.sfil||"all";
+ const list=(A.staff||[]).filter(x=>flt==="all"||String(x.facility_id)===String(flt));
+ const fo=(sel,none)=>`<option value="">${none}</option>`+facilities.map(x=>`<option value="${x.id}" ${String(sel)===String(x.id)?"selected":""}>${esc(x.name)}</option>`).join("");
+ return (A.staffErr?`<div class="err">Staff list unavailable: ${esc(A.staffErr)} (run the latest SQL migration “v12”).</div>`:"")+
+ `<div class="card"><b>${ed?"Edit staff member":"Add staff member"}</b>
+ <div class="two"><div class="field"><label for="sf_first">First name</label><input id="sf_first" value="${esc(f.first_name||"")}" autocomplete="off"></div><div class="field"><label for="sf_last">Last name</label><input id="sf_last" value="${esc(f.last_name||"")}" autocomplete="off"></div></div>
+ <div class="two"><div class="field"><label for="sf_pos">Position</label><select id="sf_pos"><option value="">Select…</option>${POS.map(p=>`<option ${f.position===p?"selected":""}>${p}</option>`).join("")}</select></div><div class="field"><label for="sf_phone">Phone number</label><input id="sf_phone" type="tel" inputmode="tel" value="${esc(f.phone||"")}" autocomplete="off"></div></div>
+ <div class="field"><label for="sf_fac">Assigned facility</label><select id="sf_fac">${fo(f.facility_id,"— None —")}</select></div>
+ <div class="row" style="margin-top:12px;gap:8px"><button class="btn sm" data-stsave>${ed?"Save changes":"Add staff member"}</button>${ed?`<button class="btn sec sm" data-stcancel>Cancel</button>`:""}</div></div>
+ <div class="card"><div class="field"><label for="sfil">Show facility</label><select id="sfil">${`<option value="all">All facilities</option>`+facilities.map(x=>`<option value="${x.id}" ${String(flt)===String(x.id)?"selected":""}>${esc(x.name)}</option>`).join("")}</select></div><div class="muted" style="margin-top:6px">${list.length} staff member${list.length===1?"":"s"}</div></div>`+
+ list.map(x=>`<div class="card"><div><b>${esc(x.last_name)}, ${esc(x.first_name)}</b> <span class="pill">${esc(x.position)}</span></div><div class="muted">${esc((facilities.find(y=>y.id===x.facility_id)||{}).name||"No facility")}${x.phone?` · <a href="tel:${esc(x.phone)}">${esc(x.phone)}</a>`:""}</div><div class="row" style="margin-top:8px;gap:8px"><button class="btn sec sm" data-stedit="${x.id}">Edit</button><button class="btn sec sm" data-stdel="${x.id}">Delete</button></div></div>`).join("");
+}
+function alertLogHTML(A){
+ const L=A.log||[];
+ return `<div class="card" style="margin-top:12px"><b>Recent alert attempts</b><div class="muted">Each time the app tries to send an alert email, the result is recorded here.</div>${L.length?L.map(x=>`<div class="frow"><b>${x.ok?"✓":"✗"} ${esc(x.kind)}</b> · ${new Date(x.created_at).toLocaleString()}<div class="muted">${esc(x.detail||"")}</div></div>`).join(""):`<div class="muted" style="margin-top:8px">No attempts yet. Save a reading with an out-of-range value to test.</div>`}</div>`;
+}
+
 /* ---- events ---- */
 const cycle={"":"on",on:"late",late:"no",no:""};
 document.addEventListener("click",async e=>{
@@ -788,6 +822,17 @@ document.addEventListener("click",async e=>{
  if(D.rsh!==undefined){S.r=S.r||{d:today()};S.r.shift=RSHIFTS[+D.rsh];render();return}
  if(D.ccy){const cur=getP((rdoc().doc||{data:{}}).data,D.ccy)||"";redit(d=>{setP(d,D.ccy,cycle[cur]||undefined)});render();return}
  if(D.rrot!==undefined){const now=new Date();redit(d=>{d.lastRot=now.toISOString();d.log=d.log||[];d.log.push({t:t12(nowHM()),x:"Rotated all stands"})});toast("Rotation recorded");render();return}
+ if(D.stsave!==undefined||D.stedit||D.stdel||D.stcancel!==undefined){
+  const A=S.adm;
+  if(D.stedit){A.sedit=+D.stedit;render();window.scrollTo(0,0);return}
+  if(D.stcancel!==undefined){A.sedit=null;render();return}
+  if(D.stdel){const x=A.staff.find(y=>y.id===+D.stdel);if(!confirm(`Delete ${stName(x)} permanently?`))return;
+   const{error}=await sb.from("staff").delete().eq("id",x.id);A.msg=error?error.message:"Staff member deleted.";await admLoad();await pullConfig();render();return}
+  const v=id=>$("#"+id).value.trim(),row={first_name:v("sf_first"),last_name:v("sf_last"),position:v("sf_pos"),phone:v("sf_phone")||null,facility_id:v("sf_fac")?+v("sf_fac"):null};
+  if(!row.first_name||!row.last_name||!row.position){toast("First name, last name and position are required.");return}
+  const q=A.sedit?sb.from("staff").update(row).eq("id",A.sedit):sb.from("staff").insert(row);
+  const{error}=await q;A.msg=error?error.message:(A.sedit?"Changes saved.":"Staff member added.");if(!error)A.sedit=null;
+  await admLoad();await pullConfig();render();return}
  if(D.fsave){const id=+D.fsave,rm=parseInt($("#frm_"+id).value,10),se=$("#fse_"+id).value.trim();
   if(!(rm>=5&&rm<=60)){toast("Interval must be between 5 and 60 minutes.");return}
   const{error}=await sb.from("facilities").update({rotation_min:rm,supervisor_email:se||null}).eq("id",id);
@@ -805,6 +850,7 @@ document.addEventListener("input",e=>{
 document.addEventListener("change",async e=>{
  const id=e.target.id;
  if(id==="cdate"){const v=e.target.value;if(v&&v<=today()){S.c.d=v;render();await pullDocs(S.fac,v,v);render()}}
+ if(id==="sfil"){S.adm.sfil=e.target.value;render()}
  if(id==="rdate"){const v=e.target.value;if(v&&v<=today()){S.r.d=v;render();await pullDocs(S.fac,v,v);render()}}
 });
 /* signature pads */
