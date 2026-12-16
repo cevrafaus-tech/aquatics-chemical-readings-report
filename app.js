@@ -24,6 +24,8 @@ const SHEET_LABELS={cl:"Chlorine — Test Kit",phk:"pH — Test Kit",phc:"pH —
 /* ---------- storage ---------- */
 const LS=(k,d)=>{try{const v=JSON.parse(localStorage.getItem("acr_"+k));return v==null?d:v}catch{return d}};
 const setLS=(k,v)=>{try{localStorage.setItem("acr_"+k,JSON.stringify(v))}catch{}};
+const POS=["LG","WSI","LG2","HG","SP","MG","CK"];
+let sfields=LS("sfields",[]);
 let roster=LS("roster",[]),ovr=LS("ovr",[]),params=LS("params",DEFAULT_PARAMS), facilities=LS("facilities",[]), bodies=LS("bodies",[]);
 let me=LS("me",null), cache=LS("cache",{}), outbox=LS("outbox",[]);
 const sb=(CFG.SUPABASE_URL&&CFG.SUPABASE_ANON_KEY&&window.supabase)?supabase.createClient(CFG.SUPABASE_URL,CFG.SUPABASE_ANON_KEY):null;
@@ -98,6 +100,7 @@ async function pullConfig(){
   const f=await sb.from("facilities").select("*").order("name"); if(!f.error){facilities=f.data;setLS("facilities",facilities)}
   const b=await sb.from("bodies").select("*").order("sort"); if(!b.error){bodies=b.data;setLS("bodies",bodies)}
   const st=await sb.from("staff").select("id,first_name,last_name,position,facility_id"); if(!st.error){roster=st.data;setLS("roster",roster)}
+  try{const sf=await sb.from("staff_fields").select("*").order("sort").order("id");if(!sf.error){sfields=sf.data;setLS("sfields",sfields)}}catch(e){}
   const o=await sb.from("range_overrides").select("*"); if(!o.error){ovr=o.data;setLS("ovr",ovr)}
  }catch(e){}
  if(!facilities.find(f=>f.id===S.fac))S.fac=facilities[0]?.id??null;
@@ -461,7 +464,7 @@ function vAdmin(){
   b=`<div class="card"><div class="field"><label for="rscope">Apply ranges to</label><select id="rscope">${opts.replace('<option value="g">','<option value="g" '+(sc==="g"?"selected":"")+'>')}</select></div><div class="muted">${kind==="g"?"Default ranges, used wherever no specific range is set. Leave a field empty for no limit.":"Specific ranges override the default. Body-of-water ranges override facility ranges. “Use default” removes the override."}</div>
   ${params.filter(p=>p.kind==="number").map(p=>{const o=here(p),src=o||(kind==="g"?p:null),mn=src?.min_val??"",mx=src?.max_val??"";return `<div class="rng"><span>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}${o?` <span class="pill">custom</span>`:""}</span><input inputmode="decimal" id="rmin_${p.key}" value="${mn}" placeholder="${kind==="g"?"min":"default "+(p.min_val??"–")}" aria-label="${esc(p.label)} minimum"><input inputmode="decimal" id="rmax_${p.key}" value="${mx}" placeholder="${kind==="g"?"max":"default "+(p.max_val??"–")}" aria-label="${esc(p.label)} maximum"><button class="btn sec sm" data-rsave="${p.key}">Save</button>${o?`<button class="btn sec sm" data-rreset="${o.id}">Use default</button>`:""}</div>`}).join("")}</div>`;
  }
- if(t==="staff")b=staffTabHTML(A);
+ if(t==="staff")b=staffTabHTML(A)+staffFieldsHTML(A);
  if(t==="mail")b=`<div class="card"><div class="muted">These addresses receive an email whenever a reading is out of range.</div>${A.recips.map(r=>`<div class="sample"><div class="g">${esc(r.email)}</div><button class="btn sec sm" data-rdel="${esc(r.email)}">Remove</button></div>`).join("")}<button class="btn sec sm" style="margin-top:10px" data-mailtest>Send test email</button><form class="inline" style="margin-top:8px" data-form="addmail"><input type="email" id="ne" placeholder="supervisor@example.com" required aria-label="Email address"><button class="btn sm" type="submit">Add</button></form></div>${alertLogHTML(A)}`;
  return header("Admin",esc(me.full_name||""),"home")+`<main>${tabs}${A.msg?`<div class="notice" role="status">${esc(A.msg)}</div>`:""}${b}</main>`;
 }
@@ -783,7 +786,6 @@ const facSettingsHTML=f=>`<div class="rng" style="margin-top:10px"><span class="
 
 
 /* ---- Staff roster (admin) + alert log ---- */
-const POS=["LG","WSI","HG","SP","MG"];
 const stName=x=>`${x.first_name} ${x.last_name}`;
 function staffTabHTML(A){
  const ed=A.sedit?(A.staff||[]).find(x=>x.id===A.sedit):null,f=ed||{},flt=A.sfil||"all";
@@ -792,11 +794,20 @@ function staffTabHTML(A){
  return (A.staffErr?`<div class="err">Staff list unavailable: ${esc(A.staffErr)} (run the latest SQL migration “v12”).</div>`:"")+
  `<div class="card"><b>${ed?"Edit staff member":"Add staff member"}</b>
  <div class="two"><div class="field"><label for="sf_first">First name</label><input id="sf_first" value="${esc(f.first_name||"")}" autocomplete="off"></div><div class="field"><label for="sf_last">Last name</label><input id="sf_last" value="${esc(f.last_name||"")}" autocomplete="off"></div></div>
- <div class="two"><div class="field"><label for="sf_pos">Position</label><select id="sf_pos"><option value="">Select…</option>${POS.map(p=>`<option ${f.position===p?"selected":""}>${p}</option>`).join("")}</select></div><div class="field"><label for="sf_phone">Phone number</label><input id="sf_phone" type="tel" inputmode="tel" value="${esc(f.phone||"")}" autocomplete="off"></div></div>
+ <div class="two"><div class="field"><label for="sf_pos">Position</label><select id="sf_pos"><option value="">Select…</option>${POS.concat(f.position&&!POS.includes(f.position)?[f.position]:[]).map(p=>`<option ${f.position===p?"selected":""}>${esc(p)}</option>`).join("")}</select></div><div class="field"><label for="sf_phone">Phone number</label><input id="sf_phone" type="tel" inputmode="tel" value="${esc(f.phone||"")}" autocomplete="off"></div></div>
  <div class="field"><label for="sf_fac">Assigned facility</label><select id="sf_fac">${fo(f.facility_id,"— None —")}</select></div>
+ ${sfields.map(q=>{const val=(f.extra||{})["f"+q.id]||"";const id="sx_"+q.id;const inp=q.ftype==="select"?`<select id="${id}"><option value="">—</option>${q.options.split(",").map(s=>s.trim()).filter(Boolean).map(o=>`<option ${val===o?"selected":""}>${esc(o)}</option>`).join("")}</select>`:`<input id="${id}" type="${q.ftype==="date"?"date":q.ftype==="number"?"number":"text"}" value="${esc(val)}" autocomplete="off">`;return `<div class="field"><label for="${id}">${esc(q.label)}</label>${inp}</div>`}).join("")}
  <div class="row" style="margin-top:12px;gap:8px"><button class="btn sm" data-stsave>${ed?"Save changes":"Add staff member"}</button>${ed?`<button class="btn sec sm" data-stcancel>Cancel</button>`:""}</div></div>
  <div class="card"><div class="field"><label for="sfil">Show facility</label><select id="sfil">${`<option value="all">All facilities</option>`+facilities.map(x=>`<option value="${x.id}" ${String(flt)===String(x.id)?"selected":""}>${esc(x.name)}</option>`).join("")}</select></div><div class="muted" style="margin-top:6px">${list.length} staff member${list.length===1?"":"s"}</div></div>`+
- list.map(x=>`<div class="card"><div><b>${esc(x.last_name)}, ${esc(x.first_name)}</b> <span class="pill">${esc(x.position)}</span></div><div class="muted">${esc((facilities.find(y=>y.id===x.facility_id)||{}).name||"No facility")}${x.phone?` · <a href="tel:${esc(x.phone)}">${esc(x.phone)}</a>`:""}</div><div class="row" style="margin-top:8px;gap:8px"><button class="btn sec sm" data-stedit="${x.id}">Edit</button><button class="btn sec sm" data-stdel="${x.id}">Delete</button></div></div>`).join("");
+ list.map(x=>`<div class="card"><div><b>${esc(x.last_name)}, ${esc(x.first_name)}</b> <span class="pill">${esc(x.position)}</span></div><div class="muted">${esc((facilities.find(y=>y.id===x.facility_id)||{}).name||"No facility")}${x.phone?` · <a href="tel:${esc(x.phone)}">${esc(x.phone)}</a>`:""}</div>${sfields.map(q=>(x.extra||{})["f"+q.id]?`<div class="muted">${esc(q.label)}: ${esc((x.extra||{})["f"+q.id])}</div>`:"").join("")}<div class="row" style="margin-top:8px;gap:8px"><button class="btn sec sm" data-stedit="${x.id}">Edit</button><button class="btn sec sm" data-stdel="${x.id}">Delete</button></div></div>`).join("");
+}
+function staffFieldsHTML(A){
+ const ef=A.fedit?sfields.find(x=>x.id===A.fedit):null,g=ef||{};
+ return `<div class="card"><b>${ef?"Edit field":"Custom staff fields"}</b><div class="muted" style="margin:4px 0 8px">Extra fields shown on every staff record (e.g. certification expiry).</div>
+ ${ef?"":sfields.map(q=>`<div class="row" style="gap:8px;align-items:center;margin-bottom:6px"><span style="flex:1"><b>${esc(q.label)}</b> <span class="muted">${esc(q.ftype)}${q.ftype==="select"?": "+esc(q.options):""}</span></span><button class="btn sec sm" data-sfedit="${q.id}">Edit</button><button class="btn sec sm" data-sfdel="${q.id}">Delete</button></div>`).join("")||`<div class="muted">No custom fields yet.</div>`}
+ <div class="field"><label for="sfl_label">Field name</label><input id="sfl_label" value="${esc(g.label||"")}" autocomplete="off"></div>
+ <div class="two"><div class="field"><label for="sfl_type">Type</label><select id="sfl_type">${["text","date","number","select"].map(t=>`<option ${g.ftype===t?"selected":""}>${t}</option>`).join("")}</select></div><div class="field"><label for="sfl_opts">Options (for “select”, comma separated)</label><input id="sfl_opts" value="${esc(g.options||"")}" autocomplete="off"></div></div>
+ <div class="row" style="gap:8px;margin-top:10px"><button class="btn sm" data-sfsave>${ef?"Save field":"Add field"}</button>${ef?`<button class="btn sec sm" data-sfcancel>Cancel</button>`:""}</div></div>`;
 }
 function alertLogHTML(A){
  const L=A.log||[];
@@ -928,13 +939,24 @@ document.addEventListener("click",async e=>{
  if(D.rsh!==undefined){S.r=S.r||{d:today()};S.r.shift=RSHIFTS[+D.rsh];render();return}
  if(D.ccy){const cur=getP((rdoc().doc||{data:{}}).data,D.ccy)||"";redit(d=>{setP(d,D.ccy,cycle[cur]||undefined)});render();return}
  if(D.rrot!==undefined){const now=new Date();redit(d=>{d.lastRot=now.toISOString();d.log=d.log||[];d.log.push({t:t12(nowHM()),x:"Rotated all stands"})});toast("Rotation recorded");render();return}
+ if(D.sfsave!==undefined||D.sfedit||D.sfdel||D.sfcancel!==undefined){
+  const A=S.adm,fin=async(e,m)=>{A.msg=e?e.message+" (run the latest SQL migration “v13”)":m;await pullConfig();render()};
+  if(D.sfedit){A.fedit=+D.sfedit;render();return}
+  if(D.sfcancel!==undefined){A.fedit=null;render();return}
+  if(D.sfdel){const q=sfields.find(y=>y.id===+D.sfdel);if(!confirm(`Delete field “${q.label}”? Saved values stay stored but are no longer shown.`))return;const{error}=await sb.from("staff_fields").delete().eq("id",q.id);return fin(error,"Field deleted.")}
+  const row={label:$("#sfl_label").value.trim(),ftype:$("#sfl_type").value,options:$("#sfl_opts").value.trim()};
+  if(!row.label){toast("Enter a field name.");return}
+  if(row.ftype==="select"&&!row.options){toast("Add the options for the list.");return}
+  const q=A.fedit?sb.from("staff_fields").update(row).eq("id",A.fedit):sb.from("staff_fields").insert({...row,sort:sfields.length+1});
+  const{error}=await q;if(!error)A.fedit=null;return fin(error,"Field saved.")}
  if(D.stsave!==undefined||D.stedit||D.stdel||D.stcancel!==undefined){
   const A=S.adm;
   if(D.stedit){A.sedit=+D.stedit;render();window.scrollTo(0,0);return}
   if(D.stcancel!==undefined){A.sedit=null;render();return}
   if(D.stdel){const x=A.staff.find(y=>y.id===+D.stdel);if(!confirm(`Delete ${stName(x)} permanently?`))return;
    const{error}=await sb.from("staff").delete().eq("id",x.id);A.msg=error?error.message:"Staff member deleted.";await admLoad();await pullConfig();render();return}
-  const v=id=>$("#"+id).value.trim(),row={first_name:v("sf_first"),last_name:v("sf_last"),position:v("sf_pos"),phone:v("sf_phone")||null,facility_id:v("sf_fac")?+v("sf_fac"):null};
+  const v=id=>$("#"+id).value.trim(),row={first_name:v("sf_first"),last_name:v("sf_last"),position:v("sf_pos"),phone:v("sf_phone")||null,facility_id:v("sf_fac")?+v("sf_fac"):null,extra:{...((A.sedit&&(A.staff.find(y=>y.id===A.sedit)||{}).extra)||{})}};
+  sfields.forEach(q=>{const el=$("#sx_"+q.id);if(el)row.extra["f"+q.id]=el.value.trim()});
   if(!row.first_name||!row.last_name||!row.position){toast("First name, last name and position are required.");return}
   const q=A.sedit?sb.from("staff").update(row).eq("id",A.sedit):sb.from("staff").insert(row);
   const{error}=await q;A.msg=error?error.message:(A.sedit?"Changes saved.":"Staff member added.");if(!error)A.sedit=null;
