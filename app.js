@@ -126,16 +126,17 @@ async function refreshData(){
  if(idle())render();
 }
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshData()});
-let flushing=false;
+let flushing=false,syncErr="";
 async function flush(){
  if(!sb||!navigator.onLine||!outbox.length||flushing||!approved())return;
  flushing=true;
  for(const r of [...outbox]){
   const row={id:r.id,reading_date:r.reading_date,facility_id:r.facility_id,body_id:r.body_id,shift:r.shift,sample_time:r.sample_time,vals:r.vals,initials:r.initials,notes:r.notes,staff_name:r.staff_name||null};
-  const{error}=await sb.from("readings").upsert(row,{onConflict:"id"});
-  if(!error){cache[r.id]=row;outbox=outbox.filter(x=>x.id!==r.id);notifyAlert(r)}
+  let{error}=await sb.from("readings").upsert(row,{onConflict:"id"});
+  if(error&&/staff_name/i.test(error.message||"")){delete row.staff_name;({error}=await sb.from("readings").upsert(row,{onConflict:"id"}))}
+  if(!error){cache[r.id]=row;outbox=outbox.filter(x=>x.id!==r.id);syncErr="";notifyAlert(r)}
   else if(error.code==="23505"){outbox=outbox.filter(x=>x.id!==r.id);toast("A sample already exists for that time and was not saved.")}
-  else break;
+  else{syncErr=(error.message||"unknown error")+(error.code?` [${error.code}]`:"");break}
  }
  setLS("outbox",outbox);setLS("cache",cache);flushing=false;render();
 }
@@ -209,9 +210,10 @@ function vPending(){
  const dis=me?.status==="disabled";
  return header(APP_NAME)+`<div class="login"><div class="card"><b>${dis?"Account disabled":"Waiting for approval"}</b><p class="muted">${dis?"Your account has been disabled. Contact an administrator.":"Your account was created. An administrator must approve it before you can record readings."}</p>${me?`<div class="muted">${esc(me.full_name||"")} · ${esc(me.email||"")}</div>`:""}</div><button class="btn" data-refresh>Check approval status</button><button class="btn sec" data-signout>Sign out</button></div>`;
 }
+const syncBanner=()=>outbox.length&&syncErr?`<div class="err">⚠ ${outbox.length} reading(s) NOT saved to the server yet: ${esc(syncErr)}<div style="margin-top:8px"><button class="btn sm" data-retrysync>Retry sync</button></div></div>`:"";
 function vHome(){
  const t=today(),rows=rowsFor(t),al=collectAlerts(rows),bs=bodiesOf(S.fac);
- return header("Chemicals",esc(facName(S.fac)),null,true)+`<main>
+ return header("Chemicals",esc(facName(S.fac)),null,true)+`<main>${syncBanner()}
  <div class="card">${facSel()}<div class="muted" style="margin-top:10px">Date</div><b>${fmtDate(t,{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</b></div>
  ${al.length?`<section class="alerts" aria-label="Out-of-range alerts"><h2>⚠ ${al.length} out-of-range value${al.length>1?"s":""} today</h2>${alertList(al)}<div class="muted">Notify your supervisor and follow the required corrective action.</div></section>`:""}
  <div class="muted">Take readings in the Morning, Noon and Night shifts. You can record several samples per shift.</div>
@@ -262,7 +264,7 @@ function vSum(){
   ${params.map(p=>{const v=r.vals[p.key],st=status(p,v,r.body_id);return `<div class="kv"><span>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}</span><b class="${st?"bad":""}">${v==null||v===""?"—":(st?"⚠ ":"")+esc(v)}</b></div>`}).join("")}
   ${r.notes?`<div class="muted" style="margin-top:6px">Notes: ${esc(r.notes)}</div>`:""}
   <div style="margin-top:8px"><button class="btn sec sm" data-edit="${r.id}">Edit</button></div></details>`}).join("");
- return header("Daily summary",`${esc(facName(S.fac))} · all staff`)+`<main>${facSel()}${dateNav()}
+ return header("Daily summary",`${esc(facName(S.fac))} · all staff`)+`<main>${syncBanner()}${facSel()}${dateNav()}
  <div class="card"><b>${all.length}</b> sample${all.length===1?"":"s"} · <b>${people}</b> staff · <b class="${nal?"bad":""}">${nal?"⚠ "+nal:"0"}</b> out-of-range value${nal===1?"":"s"}</div>
  ${grid}
  ${dayStatusHTML(S.date)}
@@ -527,6 +529,8 @@ document.addEventListener("click",async e=>{
  if(D.day){S.date=addDays(S.date,+D.day);render();pull(S.fac,S.date,S.date).then(render);return}
  if(D.week){S.trend.end=addDays(S.trend.end,7*+D.week);render();pull(S.fac,addDays(S.trend.end,-6),S.trend.end).then(render);return}
  if(D.export!==undefined){const b=new Blob(["﻿"+csv()],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=`readings-${facName(S.fac)}-${S.date}.csv`;a.click();return}
+ if(D.rpdf!==undefined){await downloadRotationPDF();return}
+ if(D.retrysync!==undefined){await flush();toast(outbox.length?"Still not synced: "+syncErr:"All readings synced");return}
  if(D.pdf!==undefined){downloadReportPDF();return}
  if(D.atab){S.adm.tab=D.atab;S.adm.msg="";render();return}
  if(D.adm){const m={approve:{status:"approved"},disable:{status:"disabled"},mkadmin:{role:"admin"},mkstaff:{role:"staff"}}[D.adm];await admUpdate(D.id,m);return}
@@ -769,6 +773,7 @@ function vRot(){
  <div class="card"><b>Break rotation / coverage</b>${slots("brk",4,"Break")}</div>
  <div class="card"><b>Rotation log</b>${(D.log||[]).length?[...D.log].reverse().map(l=>`<div class="frow"><b>${esc(l.t)}</b> ${esc(l.x)}</div>`).join(""):`<div class="muted">Tap “Rotate now” each time you rotate; the time is saved here.</div>`}</div>
  <div class="card"><div class="field"><label for="i_notes">Rotation / safety notes</label><textarea id="i_notes" data-cp="notes" rows="3">${esc(D.notes||"")}</textarea></div></div>
+ <button class="btn sec" data-rpdf>Download PDF (Rotation)</button>
  <div class="muted" role="status">${dbox.some(x=>x.kind==="rotation")?"◐ Saving…":"● Saved"}</div></main>`+nav("rot");
 }
 setInterval(()=>{const el=document.getElementById("rcount");if(!el||!el.dataset.last)return;const fac=facilities.find(f=>f.id===S.fac)||{};
@@ -916,6 +921,69 @@ async function downloadChecklistPDF(){
  const d=S.c?S.c.d:today(),cvs=await checklistCanvases(S.fac,d);
  const blob=pdfMulti(cvs.map(cv=>({url:cv.toDataURL("image/jpeg",.92),w:cv.width,h:cv.height})),612,792);
  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`Aquatic-Safety-Checklist-${facName(S.fac).replace(/[^A-Za-z0-9]+/g,"-")}-${d}.pdf`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+
+/* ---- Rotation PDF: page 4 of the paper form (Letter landscape) ---- */
+async function rotationCanvas(fid,date,shift){
+ const doc=getDoc("rotation",fid,date,shift),D=doc?doc.data:{},fac=facilities.find(f=>f.id===fid)||{},lg=D.lg||{},logo=await loadLogo();
+ const PW=792,PH=612,M=30,k=200/72,BL="#1F4E79",LB="#DCE9F5",F="Helvetica, Arial, sans-serif";
+ const cv=document.createElement("canvas");cv.width=Math.round(PW*k);cv.height=Math.round(PH*k);const c=cv.getContext("2d");c.scale(k,k);c.fillStyle="#fff";c.fillRect(0,0,PW,PH);
+ const font=(sz,w,st)=>{c.font=`${st||""} ${w||""} ${sz}px ${F}`.trim()};
+ const txt=(t,x,y,o={})=>{font(o.sz||7.5,o.w,o.st);c.fillStyle=o.col||"#000";c.textAlign=o.al||"left";c.fillText(t==null?"":String(t),x,y)};
+ const box=(x,y,w,h,fill)=>{if(fill){c.fillStyle=fill;c.fillRect(x,y,w,h)}c.strokeStyle="#7A8A94";c.lineWidth=.5;c.strokeRect(x,y,w,h)};
+ const ul=(x,y,w)=>{c.strokeStyle="#777";c.lineWidth=.4;c.beginPath();c.moveTo(x,y);c.lineTo(x+w,y);c.stroke()};
+ const fit=(t,w,sz)=>{font(sz);let s=String(t||"");while(s.length>1&&c.measureText(s).width>w)s=s.slice(0,-1);return s};
+ if(logo){const lh=38;c.drawImage(logo,M,M-8,lh*logo.width/logo.height,lh)}
+ txt("CITY OF MIAMI — PARKS & RECREATION — AQUATICS DIVISION",PW/2,M+6,{sz:10.5,w:"bold",col:BL,al:"center"});
+ txt("LIFEGUARD DAILY ROTATION SHEET",PW/2,M+22,{sz:14,w:"bold",col:BL,al:"center"});
+ txt("Complete for each shift; record assignments and update rotations throughout the shift.",PW/2,M+34,{sz:7,st:"italic",al:"center"});
+ // header table
+ let y=M+44;const W=PW-2*M,c1=150,c2=W/2-c1,rh=17;
+ [[["FACILITY / POOL:",facName(fid)],["DATE:",mdy(date)]],[["SHIFT:",null],["SUPERVISOR:",D.sup||""]]].forEach((r,ri)=>{
+  r.forEach(([l,v],i)=>{const x=M+i*W/2;box(x,y+ri*rh,i?110:c1,rh,LB);box(x+(i?110:c1),y+ri*rh,W/2-(i?110:c1),rh);txt(l,x+4,y+ri*rh+11.5,{sz:7.5,w:"bold",col:BL});
+   if(v!==null)txt(fit(v,W/2-(i?110:c1)-8,8),x+(i?110:c1)+5,y+ri*rh+11.5,{sz:8});
+   else{let sx=x+c1+6;["AM","MID-DAY","PM"].forEach(s=>{const on=s===shift;c.strokeStyle="#333";c.lineWidth=.6;c.strokeRect(sx,y+ri*rh+4.5,8,8);if(on){c.lineWidth=1.4;c.beginPath();c.moveTo(sx+1.5,y+ri*rh+8.5);c.lineTo(sx+3.5,y+ri*rh+11);c.lineTo(sx+7,y+ri*rh+5.5);c.stroke()}txt(s,sx+11,y+ri*rh+11.5,{sz:7.5,w:"bold"});sx+=s==="MID-DAY"?62:44})}})});
+ y+=2*rh+12;
+ txt("LIFEGUARD STAFF / ATTENDANCE",M,y,{sz:8.5,w:"bold",col:BL});
+ txt("ROTATION / COVERAGE ASSIGNMENTS",M+350,y+10,{sz:8,w:"bold",col:BL});
+ // LG staff table
+ const ty=y+8,lw=330,nw=lw-72;
+ txt("LG STAFF",M+8,ty+8,{sz:7.5,w:"bold",col:BL});
+ let yy=ty+14;box(M+8,yy,lw,14,BL);txt("Lifeguard name",M+12,yy+10,{sz:7,w:"bold",col:"#fff"});txt("Status / notes",M+8+nw+4,yy+10,{sz:7,w:"bold",col:"#fff"});yy+=14;
+ const ST={on:"On duty",late:"Late",no:"No show"};
+ for(let i=0;i<8;i++){const x=lg[i]||{};box(M+8,yy,nw,24);box(M+8+nw,yy,72,24);txt(`${i+1}.`,M+12,yy+15,{sz:7.5});
+  txt(fit(x.n||"",nw-30,8),M+26,yy+14.5,{sz:8});ul(M+26,yy+17,nw-34);
+  txt(x.s?ST[x.s]||x.s:"",M+8+nw+4,yy+14.5,{sz:7.5,w:x.s==="no"?"bold":"",col:x.s==="no"?"#B3261E":"#000"});yy+=24}
+ txt("LATE / NO SHOW:",M+8,yy+16,{sz:7.5,w:"bold"});txt(fit(D.late||"",lw-80,8),M+80,yy+15,{sz:8});ul(M+78,yy+17.5,lw-76);
+ // stands
+ const sx=M+350,sw=210;let sy=y+22;txt("LIFEGUARD STANDS",sx+8,sy+4,{sz:7,w:"bold",col:BL});sy+=9;
+ for(let i=1;i<=8;i++){box(sx,sy,46,28,LB);txt(`Stand ${i}`,sx+23,sy+17,{sz:7.5,w:"bold",col:BL,al:"center"});box(sx+46,sy,sw-46,28);
+  txt("Assigned LG:",sx+52,sy+17,{sz:7});txt(fit((D.stands||{})[i]||"",sw-46-70,8),sx+106,sy+16.5,{sz:8});ul(sx+104,sy+19,sw-46-62);sy+=28}
+ // right list blocks
+ const rx=sx+sw+14,rw=PW-M-rx;let ry=y+22;
+ const block=(title,key,n)=>{txt(title,rx+2,ry+4,{sz:7,w:"bold",col:BL});ry+=8;for(let i=1;i<=n;i++){box(rx,ry,20,19,LB);txt(i,rx+10,ry+13,{sz:7.5,w:"bold",col:BL,al:"center"});box(rx+20,ry,rw-20,19);txt(fit((D[key]||{})[i]||"",rw-30,8),rx+25,ry+13,{sz:8});ry+=19}ry+=9};
+ block("DECK SUPERVISORS","deck",4);block("STANDING POSITION","standing",2);block("BREAK ROTATION / COVERAGE","brk",4);
+ // intervals
+ let iy=Math.max(yy+26,sy+8,ry)+4;
+ txt("FACILITY ROTATION INTERVALS",M,iy,{sz:8.5,w:"bold",col:BL});iy+=6;
+ const cols=4,cw=W/cols,fl=facilities.slice(0,12);
+ fl.forEach((f,i)=>{const cx=M+(i%cols)*cw,cy=iy+Math.floor(i/cols)*14;const cur=f.id===fid&&D.interval?D.interval:f.rotation_min||20;box(cx,cy,cw,14,LB);txt(fit(`${f.name} — ${cur}-minute rotation`,cw-6,7),cx+cw/2,cy+9.5,{sz:7,w:"bold",col:BL,al:"center"})});
+ iy+=Math.ceil(fl.length/cols)*14+14;
+ // notes
+ txt("ROTATION / SAFETY NOTES",M,iy,{sz:8.5,w:"bold",col:BL});iy+=4;
+ const logLine=(D.log||[]).length?"Rotations: "+D.log.map(l=>l.t).join(", "):"";
+ const notes=[logLine,...String(D.notes||"").split("\n")].filter(Boolean);
+ const wrap=(t,w)=>{font(7.5);const L=[];let l="";for(const x of t.split(" ")){const tt=l?l+" "+x:x;if(c.measureText(tt).width>w&&l){L.push(l);l=x}else l=tt}L.push(l);return L};
+ let lines=[];notes.forEach(n=>lines.push(...wrap(n,W-20)));
+ const room=Math.max(3,Math.floor((PH-iy-52)/13));lines=lines.slice(0,room);
+ for(let i=0;i<Math.max(3,lines.length);i++){iy+=13;txt(lines[i]||"",M+10,iy-2,{sz:7.5});ul(M+10,iy,W-20)}
+ iy+=16;txt("Lifeguards must remain attentive and follow City procedures. Rotation and break schedules must maintain continuous, effective surveillance; never leave a zone uncovered.",PW/2,iy,{sz:6.8,w:"bold",col:"#B3261E",al:"center"});
+ return cv;
+}
+async function downloadRotationPDF(){
+ const R=S.r||{d:today(),shift:rotDefault()},cv=await rotationCanvas(S.fac,R.d,R.shift);
+ const blob=pdfMulti([{url:cv.toDataURL("image/jpeg",.92),w:cv.width,h:cv.height}],792,612);
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`Lifeguard-Rotation-${facName(S.fac).replace(/[^A-Za-z0-9]+/g,"-")}-${R.d}-${R.shift}.pdf`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
 }
 
 /* ---- events ---- */
