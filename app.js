@@ -127,20 +127,25 @@ async function refreshData(){
 }
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshData()});
 let flushing=false,syncErr="";
+const CONFLICT_MSG="A sample already exists at the same time for that body of water. Open it in Summary (pending), tap Edit and change the time.";
 async function flush(){
  if(!sb||!navigator.onLine||!outbox.length||flushing||!approved())return;
- flushing=true;
+ flushing=true;let hard="";
  for(const r of [...outbox]){
+  if(r.conflict)continue;
   const row={id:r.id,reading_date:r.reading_date,facility_id:r.facility_id,body_id:r.body_id,shift:r.shift,sample_time:r.sample_time,vals:r.vals,initials:r.initials,notes:r.notes,staff_name:r.staff_name||null};
-  let{error}=await sb.from("readings").upsert(row,{onConflict:"id"});
-  if(error&&/staff_name/i.test(error.message||"")){delete row.staff_name;({error}=await sb.from("readings").upsert(row,{onConflict:"id"}))}
-  if(!error){cache[r.id]=row;outbox=outbox.filter(x=>x.id!==r.id);syncErr="";notifyAlert(r)}
-  else if(error.code==="23505"){outbox=outbox.filter(x=>x.id!==r.id);toast("A sample already exists for that time and was not saved.")}
-  else{syncErr=(error.message||"unknown error")+(error.code?` [${error.code}]`:"");break}
+  let res=await sb.from("readings").upsert(row,{onConflict:"id"}).select("id"),error=res.error;
+  if(error&&/staff_name/i.test(error.message||"")){delete row.staff_name;res=await sb.from("readings").upsert(row,{onConflict:"id"}).select("id");error=res.error}
+  if(!error&&(!res.data||!res.data.length))error={message:"The server did not store the reading. Sign out and sign in again, or ask the administrator to check your approval.",code:"EMPTY"};
+  if(!error){cache[r.id]=row;outbox=outbox.filter(x=>x.id!==r.id);notifyAlert(r)}
+  else if(error.code==="23505"){r.conflict=true}
+  else{hard=(error.message||"unknown error")+(error.code?` [${error.code}]`:"");break}
  }
+ syncErr=hard||(outbox.some(x=>x.conflict)?CONFLICT_MSG:"");
  setLS("outbox",outbox);setLS("cache",cache);flushing=false;render();
 }
 async function boot(){
+ try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
  await loadMe();
  if(!approved()){render();return}
  await pullConfig();
@@ -260,12 +265,13 @@ function vSum(){
  const grid=bs.length?`<div class="card tw" style="padding:0"><table><tr><th>Body of water</th>${SHIFTS.map(s=>`<th>${s.k}</th>`).join("")}</tr>${bs.map(b=>`<tr><td>${esc(b.name)}</td>${SHIFTS.map(s=>{const rs=all.filter(r=>r.body_id===b.id&&r.shift===s.k),al=collectAlerts(rs).length;return rs.length?`<td class="${al?"x":"v"}">${rs.length}${al?` ⚠ ${al}`:""}</td>`:`<td class="e">—</td>`}).join("")}</tr>`).join("")}</table></div>`:"";
  const cards=rows.map(r=>{
   const al=rowAlerts(r).length;
-  return `<details class="card smp"><summary><div class="g"><b>${t12(r.sample_time)} · ${r.shift}</b>${al?`<span class="badge">⚠ ${al}</span>`:""}${isPending(r)?` <span class="muted">(pending sync)</span>`:""}<div>${esc(bodyName(r.body_id))}</div><div class="muted">Recorded by ${who(r)}</div></div><span class="chev" aria-hidden="true">›</span></summary>
+  return `<details class="card smp"><summary><div class="g"><b>${t12(r.sample_time)} · ${r.shift}</b>${al?`<span class="badge">⚠ ${al}</span>`:""}${isPending(r)?` <span class="muted">(${r.conflict?"⚠ conflict – edit time":"NOT on server yet"})</span>`:""}<div>${esc(bodyName(r.body_id))}</div><div class="muted">Recorded by ${who(r)}</div></div><span class="chev" aria-hidden="true">›</span></summary>
   ${params.map(p=>{const v=r.vals[p.key],st=status(p,v,r.body_id);return `<div class="kv"><span>${esc(p.label)}${p.unit?` (${esc(p.unit)})`:""}</span><b class="${st?"bad":""}">${v==null||v===""?"—":(st?"⚠ ":"")+esc(v)}</b></div>`}).join("")}
   ${r.notes?`<div class="muted" style="margin-top:6px">Notes: ${esc(r.notes)}</div>`:""}
   <div style="margin-top:8px"><button class="btn sec sm" data-edit="${r.id}">Edit</button></div></details>`}).join("");
  return header("Daily summary",`${esc(facName(S.fac))} · all staff`)+`<main>${syncBanner()}${facSel()}${dateNav()}
  <div class="card"><b>${all.length}</b> sample${all.length===1?"":"s"} · <b>${people}</b> staff · <b class="${nal?"bad":""}">${nal?"⚠ "+nal:"0"}</b> out-of-range value${nal===1?"":"s"}</div>
+ <div class="muted" style="margin:-4px 0 8px">On server: <b>${all.filter(r=>!isPending(r)).length}</b> · Waiting on this device: <b>${all.filter(isPending).length}</b></div>
  ${grid}
  ${dayStatusHTML(S.date)}
  <div class="field"><label for="sbsel">Body of water</label><select id="sbsel"><option value="all">All bodies of water</option>${bs.map(b=>`<option value="${b.id}" ${String(b.id)===String(S.sb)?"selected":""}>${esc(b.name)}</option>`).join("")}</select></div>
@@ -503,8 +509,9 @@ async function save(){
  outbox=outbox.filter(x=>x.id!==row.id);outbox.push(row);setLS("outbox",outbox);
  const al=collectAlerts([row]);
  S.draft=null;S.view="home";S.modal=al.length?{alerts:al}:null;
- if(!al.length)toast(navigator.onLine?"Reading saved":"Saved on this device — will sync when online");
- render();flush();
+ if(!navigator.onLine)toast("Saved on this device only — will sync when online");
+ render();await flush();
+ if(navigator.onLine){const left=outbox.some(x=>x.id===row.id);toast(left?"⚠ NOT saved to the server yet: "+(syncErr||"will retry"):"✓ Saved to the server")}
 }
 async function admUpdate(id,patch){const{error}=await sb.from("profiles").update(patch).eq("id",id);S.adm.msg=error?error.message:"Saved.";await admLoad()}
 
@@ -530,7 +537,7 @@ document.addEventListener("click",async e=>{
  if(D.week){S.trend.end=addDays(S.trend.end,7*+D.week);render();pull(S.fac,addDays(S.trend.end,-6),S.trend.end).then(render);return}
  if(D.export!==undefined){const b=new Blob(["﻿"+csv()],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=`readings-${facName(S.fac)}-${S.date}.csv`;a.click();return}
  if(D.rpdf!==undefined){await downloadRotationPDF();return}
- if(D.retrysync!==undefined){await flush();toast(outbox.length?"Still not synced: "+syncErr:"All readings synced");return}
+ if(D.retrysync!==undefined){outbox.forEach(x=>delete x.conflict);await flush();toast(outbox.length?"Still not synced: "+syncErr:"All readings synced");return}
  if(D.pdf!==undefined){downloadReportPDF();return}
  if(D.atab){S.adm.tab=D.atab;S.adm.msg="";render();return}
  if(D.adm){const m={approve:{status:"approved"},disable:{status:"disabled"},mkadmin:{role:"admin"},mkstaff:{role:"staff"}}[D.adm];await admUpdate(D.id,m);return}
